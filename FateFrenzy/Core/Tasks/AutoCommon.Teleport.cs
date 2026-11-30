@@ -2,7 +2,10 @@ using FateFrenzy.Core.Ipc;
 using FateFrenzy.Core.Zones;
 using clib.TaskSystem;
 using Dalamud.Game.ClientState.Conditions;
+using ECommons;
 using ECommons.Automation;
+using ECommons.UIHelpers.AddonMasterImplementations;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using ECommons.DalamudServices;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using System;
@@ -55,12 +58,22 @@ public abstract partial class AutoCommon
     {
         NavmeshIPC.Instance.Stop();
 
-        if (Svc.Condition[ConditionFlag.InCombat] || Svc.Condition[ConditionFlag.Casting])
+        if (Svc.Condition[ConditionFlag.InCombat]
+            || Svc.Condition[ConditionFlag.Casting]
+            || Svc.Condition[ConditionFlag.Casting87]
+            || Svc.Condition[ConditionFlag.BetweenAreas]
+            || Svc.Condition[ConditionFlag.BetweenAreas51]
+            || LifestreamIPC.IsBusy())
         {
-            Status = "Waiting for combat to clear before teleport";
-            Diag($"{scope}: combat/casting ({ConditionTag()}), waiting up to {TeleportCombatClearMs / 1000}s for a castable window");
+            Status = "Waiting for combat/teleport to clear";
+            Diag($"{scope}: combat/casting/zoning ({ConditionTag()}), waiting up to {TeleportCombatClearMs / 1000}s for a castable window");
             await WaitUntilTimed(
-                () => !Svc.Condition[ConditionFlag.InCombat] && !Svc.Condition[ConditionFlag.Casting],
+                () => !Svc.Condition[ConditionFlag.InCombat]
+                   && !Svc.Condition[ConditionFlag.Casting]
+                   && !Svc.Condition[ConditionFlag.Casting87]
+                   && !Svc.Condition[ConditionFlag.BetweenAreas]
+                   && !Svc.Condition[ConditionFlag.BetweenAreas51]
+                   && !LifestreamIPC.IsBusy(),
                 TeleportCombatClearMs, $"{scope}-wait-teleportable");
         }
         if (CancelToken.IsCancellationRequested) return;
@@ -113,6 +126,8 @@ public abstract partial class AutoCommon
 
         var deadline = Environment.TickCount64 + ReturnHomeWaitMs;
         var nextCastAt = 0L;
+        var nextYesAt = 0L;
+        var castAttempted = false;
         while (Environment.TickCount64 < deadline && !CancelToken.IsCancellationRequested)
         {
             if (Svc.ClientState.TerritoryType != startTerr)
@@ -120,12 +135,27 @@ public abstract partial class AutoCommon
                 await DelayMs(ZoneLoadSettleMs);
                 return true;
             }
-            if (Environment.TickCount64 >= nextCastAt
+
+            if (castAttempted && IsReturnYesnoOpen())
+            {
+                if (Environment.TickCount64 >= nextYesAt)
+                {
+                    if (TryConfirmReturnYesno())
+                    {
+                        Diag($"{scope}: confirmed Return SelectYesno prompt");
+                        nextYesAt = Environment.TickCount64 + 1_000;
+                        nextCastAt = Environment.TickCount64 + ReturnHomeReissueMs;
+                    }
+                }
+            }
+            else if (Environment.TickCount64 >= nextCastAt
                 && !Svc.Condition[ConditionFlag.Casting]
+                && !Svc.Condition[ConditionFlag.Casting87]
                 && !Svc.Condition[ConditionFlag.BetweenAreas]
                 && !Svc.Condition[ConditionFlag.BetweenAreas51])
             {
                 CastReturn();
+                castAttempted = true;
                 nextCastAt = Environment.TickCount64 + ReturnHomeReissueMs;
             }
             await DelayMs(ReturnHomePollMs);
@@ -140,6 +170,18 @@ public abstract partial class AutoCommon
         var am = ActionManager.Instance();
         if (am is null) return;
         am->UseAction(ActionType.GeneralAction, ReturnGeneralActionId);
+    }
+
+    private static unsafe bool IsReturnYesnoOpen()
+        => GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectYesno, out var addon)
+        && GenericHelpers.IsAddonReady(addon);
+
+    private static unsafe bool TryConfirmReturnYesno()
+    {
+        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectYesno, out var addon)) return false;
+        if (!GenericHelpers.IsAddonReady(addon)) return false;
+        new AddonMaster.SelectYesno(addon).Yes();
+        return true;
     }
 
     // Resilient cross-zone teleport. clib's TeleportTo can accept the teleport yet never start casting
