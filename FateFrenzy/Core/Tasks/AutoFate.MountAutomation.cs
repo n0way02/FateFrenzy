@@ -1,6 +1,9 @@
+using clib.Utils;
+using Dalamud.Game.ClientState.Conditions;
 using ECommons.DalamudServices;
 using FateFrenzy.Core.VoucherTrading;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Fate;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
@@ -16,6 +19,15 @@ public sealed partial class AutoFate
         if (!Plugin.Cfg.MountAutomationEnabled) return false;
 
         SharedAccountCoordinator.Heartbeat();
+
+        // Never interrupt an active FATE, combat, or KO — finish the FATE safely first so the
+        // character doesn't get killed while attempting world travel / teleport.
+        if ((PublicEvent.CurrentFate is { State: FateState.Running } cf && abandonedFateId != cf.Id)
+            || Svc.Condition[ConditionFlag.InCombat]
+            || Svc.Condition[ConditionFlag.Unconscious])
+        {
+            return false;
+        }
 
         var im = InventoryManager.Instance();
         if (im == null) return false;
