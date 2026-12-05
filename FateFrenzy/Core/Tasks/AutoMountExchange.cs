@@ -4,11 +4,14 @@ using ECommons;
 using ECommons.Automation;
 using ECommons.DalamudServices;
 using ECommons.UIHelpers.AddonMasterImplementations;
+using FateFrenzy.Core.External;
 using FateFrenzy.Core.Game.Ops;
 using FateFrenzy.Core.Ipc;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
@@ -30,9 +33,9 @@ public sealed class AutoMountExchange : AutoCommon
     private const int MoveWatchdogMs = 120_000;
     private const int InteractWaitMs = 15_000;
     private const int ShopOpenWaitMs = 15_000;
-    private const int ConfirmWaitMs = 10_000;
-    private const int ExchangeWaitMs = 10_000;
-    private const int SubmenuWaitMs = 10_000;
+    private const int SubmenuWaitMs = 15_000;
+    private const int ShopListPopulateWaitMs = 5_000;
+    private const int ExchangeWaitMs = 25_000;
     private const int SettleDelayMs = 500;
 
     public bool ExchangeSuccess { get; private set; }
@@ -110,64 +113,207 @@ public sealed class AutoMountExchange : AutoCommon
             await RunCancellable(step, 15_000, "mount-approach");
         }
 
-        Status = "Interacting with Edelina";
-        var interact = new MoveOp(o => o.Interact(npc!,
-            waitUntil: () => AnyEdelinaShopOpen() || ShopInteraction.SelectIconStringOpen() || IsSelectStringOpen(),
-            skip: UiSkipOptions.Talk));
-        await RunCancellable(interact, InteractWaitMs, "mount-interact");
-
-        ErrorIf(!await WaitUntilTimed(
-                () => AnyEdelinaShopOpen() || ShopInteraction.SelectIconStringOpen() || IsSelectStringOpen(),
-                ShopOpenWaitMs, "wait-edelina-menu"),
-            "Edelina did not open a menu within timeout; aborting.");
-
-        // 5. If submenu open, pick "Turali Bicolor Gemstone" FIRST (then fallback to "Bicolor" / "Voucher")
-        if (ShopInteraction.SelectIconStringOpen() || IsSelectStringOpen())
+        var armedTextAdvance = false;
+        try
         {
-            await NavigateEdelinaMenu(targetVoucherId);
+            // Arm TextAdvance (if installed) with talkSkip + requestFill + requestHandin so the
+            // Hand Over (Request) window after selecting Ty'aitya Whistle is filled and handed in cleanly.
+            armedTextAdvance = TryEnableTextAdvance();
+
+            Status = "Interacting with Edelina";
+            var interact = new MoveOp(o => o.Interact(npc!,
+                waitUntil: () => AnyEdelinaShopOpen() || ShopInteraction.SelectIconStringOpen() || IsSelectStringOpen(),
+                skip: UiSkipOptions.Talk));
+            await RunCancellable(interact, InteractWaitMs, "mount-interact");
+
+            ErrorIf(!await WaitUntilTimed(
+                    () => AnyEdelinaShopOpen() || ShopInteraction.SelectIconStringOpen() || IsSelectStringOpen() || IsTalkOpen(),
+                    ShopOpenWaitMs, "wait-edelina-menu"),
+                "Edelina did not open a menu within timeout; aborting.");
+
+            // 5. Navigate Edelina's menu ("Bicolor Gemstone Vouchers") until ShopExchangeItem / ShopExchangeCurrency opens
+            if (!AnyEdelinaShopOpen())
+            {
+                Status = "Opening Bicolor Gemstone Vouchers";
+                await NavigateEdelinaMenu(targetVoucherId);
+            }
+
+            ErrorIf(!AnyEdelinaShopOpen(),
+                "Could not open Edelina's voucher exchange shop.");
+
+            // Allow 1-2 frames for ShopExchangeItem's AtkComponentList item renderers to populate text
+            await DelayMs(350);
+
+            // 6. Select & purchase Ty'aitya Whistle (handles both ShopExchangeItem and ShopExchangeCurrency)
+            var vouchersBefore = CurrentVoucherCount(targetVoucherId);
+            var whistleBefore = CurrentWhistleCount(targetItemId);
+
+            Status = "Selecting Mount Whistle";
+            var bought = false;
+            var selectDeadline = Environment.TickCount64 + ShopListPopulateWaitMs;
+            while (Environment.TickCount64 < selectDeadline && !CancelToken.IsCancellationRequested)
+            {
+                if (ShopInteraction.ShopExchangeCurrencyOpen())
+                    bought = ShopInteraction.BuyFromCurrencyShop(targetItemId, 1);
+                else if (IsShopExchangeItemOpen())
+                    bought = BuyFromExchangeItemShop(targetItemId);
+
+                if (bought) break;
+                await DelayMs(200);
+            }
+
+            ErrorIf(!bought,
+                $"Mount Whistle (ID {targetItemId}) not found in Edelina's shop.");
+
+            // 7. Complete confirmation dialogs & Hand Over (Request) until whistle is in inventory
+            Status = "Handing over vouchers";
+            await WaitForExchangeCompletion(targetItemId, targetVoucherId, vouchersBefore, whistleBefore);
+
+            Status = "Closing shop";
+            CloseAllEdelinaMenus();
+            await DelayMs(SettleDelayMs);
+
+            var whistleAfter = CurrentWhistleCount(targetItemId);
+            if (whistleAfter > whistleBefore)
+            {
+                ExchangeSuccess = true;
+                Svc.Chat.Print("[FateFrenzy] Mount Whistle acquired successfully! Preparing Retainer listing...");
+            }
+            else
+            {
+                Diag("Mount Whistle not detected in inventory after exchange attempt.");
+            }
         }
-
-        ErrorIf(!AnyEdelinaShopOpen(),
-            "Could not open Edelina's voucher exchange shop.");
-
-        // 6. Buy Whistle (supports both ShopExchangeItem and ShopExchangeCurrency)
-        var vouchersBefore = CurrentVoucherCount(targetVoucherId);
-        var whistleBefore = CurrentWhistleCount(targetItemId);
-
-        Status = "Purchasing Mount Whistle";
-        bool bought = false;
-        if (ShopInteraction.ShopExchangeCurrencyOpen())
-            bought = ShopInteraction.BuyFromCurrencyShop(targetItemId, 1);
-        else if (IsShopExchangeItemOpen())
-            bought = BuyFromExchangeItemShop(targetItemId);
-
-        ErrorIf(!bought,
-            $"Mount Whistle (ID {targetItemId}) not found in Edelina's shop.");
-
-        if (!await WaitUntilTimed(
-                () => AnyConfirmDialogOpen() || CurrentVoucherCount(targetVoucherId) < vouchersBefore,
-                ConfirmWaitMs, "wait-confirm-whistle"))
-            Diag("No confirm dialog detected; continuing.");
-
-        ConfirmPurchaseDialog();
-
-        await WaitUntilTimed(
-            () => CurrentWhistleCount(targetItemId) > whistleBefore,
-            ExchangeWaitMs, "wait-whistle-received");
-
-        Status = "Closing shop";
-        CloseAllEdelinaMenus();
-        await DelayMs(SettleDelayMs);
-
-        var whistleAfter = CurrentWhistleCount(targetItemId);
-        if (whistleAfter > whistleBefore)
+        finally
         {
-            ExchangeSuccess = true;
-            Svc.Chat.Print("[FateFrenzy] Mount Whistle acquired successfully! Preparing Retainer listing...");
+            if (armedTextAdvance)
+                DisableTextAdvance();
         }
-        else
+    }
+
+    private bool TryEnableTextAdvance()
+    {
+        if (!ExternalPlugins.IsInstalled(ExternalPlugin.TextAdvance)) return false;
+        try
         {
-            Diag("Mount Whistle not detected in inventory after exchange attempt.");
+            var ok = TextAdvanceIPC.EnableExternalControl(
+                AfgConstants.TextAdvanceCallerName,
+                talkSkip: true,
+                requestFill: true,
+                requestHandin: true);
+            Diag($"TextAdvance external control armed for mount exchange (ok={ok}).");
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            Warn($"TextAdvance enable failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void DisableTextAdvance()
+    {
+        try
+        {
+            TextAdvanceIPC.DisableExternalControl(AfgConstants.TextAdvanceCallerName);
+        }
+        catch (Exception ex)
+        {
+            Warn($"TextAdvance disable failed: {ex.Message}");
+        }
+    }
+
+    private async Task WaitForExchangeCompletion(uint targetItemId, uint targetVoucherId, int vouchersBefore, int whistleBefore)
+    {
+        var deadline = Environment.TickCount64 + ExchangeWaitMs;
+        var lastActionAt = Environment.TickCount64;
+        var lastClickAt = 0L;
+        var lastTalkAt = 0L;
+        var loggedRequestOpen = false;
+        var reclickCount = 0;
+
+        while (Environment.TickCount64 < deadline && !CancelToken.IsCancellationRequested)
+        {
+            if (CurrentWhistleCount(targetItemId) > whistleBefore)
+                return;
+
+            var now = Environment.TickCount64;
+            var handledDialog = false;
+
+            if (IsShopExchangeItemDialogOpen())
+            {
+                handledDialog = true;
+                lastActionAt = now;
+                if (now - lastClickAt >= 700)
+                {
+                    Diag("ShopExchangeItemDialog open — clicking Exchange.");
+                    ClickShopExchangeItemDialog();
+                    lastClickAt = now;
+                }
+            }
+            else if (IsShopExchangeCurrencyDialogOpen())
+            {
+                handledDialog = true;
+                lastActionAt = now;
+                if (now - lastClickAt >= 700)
+                {
+                    Diag("ShopExchangeCurrencyDialog open — clicking Exchange.");
+                    ClickShopExchangeCurrencyDialog();
+                    lastClickAt = now;
+                }
+            }
+            else if (ShopInteraction.SelectYesnoOpen())
+            {
+                handledDialog = true;
+                lastActionAt = now;
+                if (now - lastClickAt >= 700)
+                {
+                    Diag("SelectYesno open — clicking Yes.");
+                    ShopInteraction.ClickSelectYesno();
+                    lastClickAt = now;
+                }
+            }
+            else if (IsRequestOpen())
+            {
+                handledDialog = true;
+                lastActionAt = now;
+                if (!loggedRequestOpen)
+                {
+                    Diag("Request (Hand Over) window open — letting TextAdvance fill & hand over vouchers.");
+                    loggedRequestOpen = true;
+                }
+                if (now - lastClickAt >= 800 && TryClickRequestHandOver())
+                {
+                    Diag("Request Hand Over button enabled — clicking Hand Over.");
+                    lastClickAt = now;
+                }
+            }
+            else if (IsTalkOpen())
+            {
+                handledDialog = true;
+                lastActionAt = now;
+                if (now - lastTalkAt >= 400)
+                {
+                    ClickTalk();
+                    lastTalkAt = now;
+                }
+            }
+
+            // If no confirm/request dialog appeared for 3s while ShopExchangeItem is still open and vouchers unchanged,
+            // retry selecting the whistle once (up to 2 retries total) in case the first click landed mid-transition.
+            if (!handledDialog
+                && reclickCount < 2
+                && now - lastActionAt >= 3_000
+                && CurrentVoucherCount(targetVoucherId) >= vouchersBefore
+                && IsShopExchangeItemOpen())
+            {
+                reclickCount++;
+                Diag($"No confirm/Request dialog after 3s; retrying BuyFromExchangeItemShop (attempt #{reclickCount + 1}).");
+                BuyFromExchangeItemShop(targetItemId);
+                lastActionAt = now;
+            }
+
+            await DelayMs(200);
         }
     }
 
@@ -177,32 +323,98 @@ public sealed class AutoMountExchange : AutoCommon
     private static unsafe bool IsShopExchangeItemOpen()
         => GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeItem", out var addon) && GenericHelpers.IsAddonReady(addon);
 
-    private static unsafe bool AnyConfirmDialogOpen()
-        => ShopInteraction.SelectYesnoOpen()
-        || (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeItemDialog", out var d1) && GenericHelpers.IsAddonReady(d1))
-        || (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeCurrencyDialog", out var d2) && GenericHelpers.IsAddonReady(d2));
+    private static unsafe bool IsShopExchangeItemDialogOpen()
+        => GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeItemDialog", out var addon) && GenericHelpers.IsAddonReady(addon);
 
-    private static unsafe void ConfirmPurchaseDialog()
+    private static unsafe bool IsShopExchangeCurrencyDialogOpen()
+        => GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeCurrencyDialog", out var addon) && GenericHelpers.IsAddonReady(addon);
+
+    private static unsafe bool IsRequestOpen()
+        => GenericHelpers.TryGetAddonByName<AddonRequest>("Request", out var addon) && GenericHelpers.IsAddonReady(&addon->AtkUnitBase);
+
+    private static unsafe bool IsTalkOpen()
+        => GenericHelpers.TryGetAddonByName<AddonTalk>("Talk", out var addon) && GenericHelpers.IsAddonReady(&addon->AtkUnitBase);
+
+    private static unsafe void ClickShopExchangeItemDialog()
     {
         if (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeItemDialog", out var itemDlg) && GenericHelpers.IsAddonReady(itemDlg))
         {
-            // FireCallback(0) is crash-safe and confirms the exchange directly
-            Callback.Fire(itemDlg, true, 0);
-            return;
+            var master = new AddonMaster.ShopExchangeItemDialog(itemDlg);
+            if (master.ExchangeButton != null && master.ExchangeButton->IsEnabled)
+                master.Exchange();
+            else
+                Callback.Fire(itemDlg, true, 0);
         }
+    }
+
+    private static unsafe void ClickShopExchangeCurrencyDialog()
+    {
         if (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeCurrencyDialog", out var curDlg) && GenericHelpers.IsAddonReady(curDlg))
         {
-            Callback.Fire(curDlg, true, 0);
-            return;
+            var master = new AddonMaster.ShopExchangeCurrencyDialog(curDlg);
+            if (master.ExchangeButton != null && master.ExchangeButton->IsEnabled)
+                master.Exchange();
+            else
+                Callback.Fire(curDlg, true, 0);
         }
-        if (ShopInteraction.SelectYesnoOpen())
+    }
+
+    private static unsafe bool TryClickRequestHandOver()
+    {
+        if (!GenericHelpers.TryGetAddonByName<AddonRequest>("Request", out var reqAddon) || !GenericHelpers.IsAddonReady(&reqAddon->AtkUnitBase))
+            return false;
+
+        var master = new AddonMaster.Request(reqAddon);
+        if (master.HandOverButton != null && master.IsHandOverEnabled)
         {
-            ShopInteraction.ClickSelectYesno();
+            master.HandOver();
+            return true;
+        }
+        return false;
+    }
+
+    private static unsafe void ClickTalk()
+    {
+        if (GenericHelpers.TryGetAddonByName<AddonTalk>("Talk", out var talk) && GenericHelpers.IsAddonReady(&talk->AtkUnitBase))
+        {
+            new AddonMaster.Talk(talk).Click();
         }
     }
 
     private static string NormalizeShopName(string s)
         => s.Replace('\u2019', '\'').Replace('\u2018', '\'').Trim();
+
+    private static unsafe bool FindTextInUldManager(AtkUldManager* uld, string targetItemName, out string matchedText, int depth = 0)
+    {
+        matchedText = string.Empty;
+        if (uld == null || depth > 2) return false;
+
+        for (var j = 0; j < uld->NodeListCount; j++)
+        {
+            var child = uld->NodeList[j];
+            if (child == null) continue;
+
+            if (child->Type == NodeType.Text)
+            {
+                var text = NormalizeShopName(((AtkTextNode*)child)->NodeText.ToString());
+                if (!string.IsNullOrEmpty(text) && text.Contains(targetItemName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedText = text;
+                    return true;
+                }
+            }
+            else if (depth < 2 && child->Type == NodeType.Component)
+            {
+                var compNode = (AtkComponentNode*)child;
+                if (compNode->Component != null)
+                {
+                    if (FindTextInUldManager(&compNode->Component->UldManager, targetItemName, out matchedText, depth + 1))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
 
     private static unsafe bool BuyFromExchangeItemShop(uint targetItemId)
     {
@@ -221,23 +433,21 @@ public sealed class AutoMountExchange : AutoCommon
             if (compNode->Component == null || compNode->Component->GetComponentType() != ComponentType.List) continue;
 
             var list = (AtkComponentList*)compNode->Component;
-            for (var row = 0; row < list->ListLength; row++)
+            var maxRows = Math.Min(list->ListLength, list->AllocatedItemRendererListLength);
+            if (maxRows <= 0 || list->ItemRendererList == null) continue;
+
+            for (var row = 0; row < maxRows; row++)
             {
                 var renderer = list->ItemRendererList[row].AtkComponentListItemRenderer;
                 if (renderer == null) continue;
+
                 var uld = &renderer->AtkComponentButton.AtkComponentBase.UldManager;
-                for (var j = 0; j < uld->NodeListCount; j++)
+                if (FindTextInUldManager(uld, targetItemName, out var matchedText))
                 {
-                    var child = uld->NodeList[j];
-                    if (child == null || child->Type != NodeType.Text) continue;
-                    var text = NormalizeShopName(((AtkTextNode*)child)->NodeText.ToString());
-                    if (!string.IsNullOrEmpty(text) && text.Contains(targetItemName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        // ShopExchangeItem requires 3 args: (0 = exchange, row = item index, 1 = quantity)!
-                        Svc.Log.Info($"[FateFrenzy] ShopExchangeItem: found '{text}' at row {row}, firing Callback(0, {row}, 1).");
-                        Callback.Fire(addon, true, 0, row, 1);
-                        return true;
-                    }
+                    var itemIndex = renderer->ListItemIndex >= 0 ? renderer->ListItemIndex : row;
+                    Svc.Log.Info($"[FateFrenzy] ShopExchangeItem: found '{matchedText}' at row={row} (ListItemIndex={itemIndex}), firing Callback(0, {itemIndex}, 1).");
+                    Callback.Fire(addon, true, 0, itemIndex, 1);
+                    return true;
                 }
             }
         }
@@ -251,9 +461,7 @@ public sealed class AutoMountExchange : AutoCommon
                 var nameIdx = 3 + i;
                 if (nameIdx >= addon->AtkValuesCount) break;
                 var val = addon->AtkValues[nameIdx];
-                if (val.Type is FFXIVClientStructs.FFXIV.Component.GUI.AtkValueType.String
-                    or FFXIVClientStructs.FFXIV.Component.GUI.AtkValueType.ConstString
-                    or FFXIVClientStructs.FFXIV.Component.GUI.AtkValueType.ManagedString
+                if (val.Type is AtkValueType.String or AtkValueType.ConstString or AtkValueType.ManagedString
                     && val.String.Value != null)
                 {
                     var str = NormalizeShopName(Dalamud.Memory.MemoryHelper.ReadSeStringNullTerminated((nint)val.String.Value).TextValue);
@@ -272,61 +480,70 @@ public sealed class AutoMountExchange : AutoCommon
 
     private static unsafe void CloseAllEdelinaMenus()
     {
+        if (GenericHelpers.TryGetAddonByName<AddonRequest>("Request", out var req) && GenericHelpers.IsAddonReady(&req->AtkUnitBase))
+            new AddonMaster.Request(req).Cancel();
+        if (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeItemDialog", out var itemDlg) && GenericHelpers.IsAddonReady(itemDlg))
+            new AddonMaster.ShopExchangeItemDialog(itemDlg).Cancel();
+        if (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeCurrencyDialog", out var curDlg) && GenericHelpers.IsAddonReady(curDlg))
+            new AddonMaster.ShopExchangeCurrencyDialog(curDlg).Cancel();
+
         ShopInteraction.CloseShop();
+
         if (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeItem", out var itemShop) && GenericHelpers.IsAddonReady(itemShop))
             Callback.Fire(itemShop, true, -1);
         if (GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectIconString, out var iconStr) && GenericHelpers.IsAddonReady(iconStr))
             Callback.Fire(iconStr, true, -1);
+        if (GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectString, out var str) && GenericHelpers.IsAddonReady(str))
+            Callback.Fire(str, true, -1);
     }
 
     private static unsafe bool IsSelectStringOpen()
         => GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectString, out var addon) && GenericHelpers.IsAddonReady(addon);
 
-    private unsafe Task NavigateEdelinaMenu(uint targetVoucherId)
+    private async Task NavigateEdelinaMenu(uint targetVoucherId)
     {
-        // Turali Bicolor Gemstone Voucher = 43961 (Dawntrail — Ty'aitya Whistle).
-        // Edelina lists the Endwalker "Bicolor Gemstone Voucher" entry BEFORE "Turali Bicolor Gemstone Voucher",
-        // so we MUST search specifically for "Turali" in pass 1 before falling back to "Bicolor"/"Voucher"!
+        // Edelina's menu: Purchase Luxuries (0), Bicolor Gemstone Vouchers (1), Small Talk (2), Nothing (3).
+        // Prefer "Turali" first if a dedicated Turali entry exists, then "Bicolor" / "Voucher".
         var preferTurali = targetVoucherId == 43961;
+        var deadline = Environment.TickCount64 + SubmenuWaitMs;
+        var lastClickAt = 0L;
 
+        while (Environment.TickCount64 < deadline && !CancelToken.IsCancellationRequested)
+        {
+            if (AnyEdelinaShopOpen()) return;
+
+            var now = Environment.TickCount64;
+            if (IsTalkOpen())
+            {
+                if (now - lastClickAt >= 350)
+                {
+                    ClickTalk();
+                    lastClickAt = now;
+                }
+            }
+            else if (now - lastClickAt >= 600)
+            {
+                if (TryClickEdelinaMenuOption(preferTurali))
+                    lastClickAt = now;
+            }
+
+            await DelayMs(150);
+        }
+    }
+
+    private unsafe bool TryClickEdelinaMenuOption(bool preferTurali)
+    {
         if (ShopInteraction.SelectIconStringOpen()
             && GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectIconString, out var iconAddon)
             && GenericHelpers.IsAddonReady(iconAddon))
         {
             var master = new AddonMaster.SelectIconString(iconAddon);
-            Diag($"Edelina SelectIconString open with {master.Entries.Length} options.");
-
-            if (preferTurali)
+            var idx = FindVoucherMenuIndex(master.Entries.Select(e => e.Text).ToArray(), preferTurali);
+            if (idx >= 0)
             {
-                for (var i = 0; i < master.Entries.Length; i++)
-                {
-                    var text = master.Entries[i].Text;
-                    if (!string.IsNullOrEmpty(text) && text.Contains("Turali", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Diag($"Found Turali menu entry at index {i}: '{text}'");
-                        master.Entries[i].Select();
-                        return WaitUntilTimed(AnyEdelinaShopOpen, SubmenuWaitMs, "wait-turali-shop");
-                    }
-                }
-            }
-
-            for (var i = 0; i < master.Entries.Length; i++)
-            {
-                var text = master.Entries[i].Text;
-                if (!string.IsNullOrEmpty(text) &&
-                    (text.Contains("Bicolor", StringComparison.OrdinalIgnoreCase)
-                     || text.Contains("Voucher", StringComparison.OrdinalIgnoreCase)))
-                {
-                    Diag($"Found Bicolor menu entry at index {i}: '{text}'");
-                    master.Entries[i].Select();
-                    return WaitUntilTimed(AnyEdelinaShopOpen, SubmenuWaitMs, "wait-bicolor-shop");
-                }
-            }
-
-            if (master.Entries.Length > 0)
-            {
-                master.Entries[0].Select();
-                return WaitUntilTimed(AnyEdelinaShopOpen, SubmenuWaitMs, "wait-bicolor-shop-default");
+                Diag($"Edelina SelectIconString: selecting [{idx}] '{master.Entries[idx].Text}'.");
+                master.Entries[idx].Select();
+                return true;
             }
         }
         else if (IsSelectStringOpen()
@@ -334,37 +551,43 @@ public sealed class AutoMountExchange : AutoCommon
             && GenericHelpers.IsAddonReady(strAddon))
         {
             var master = new AddonMaster.SelectString(strAddon);
-            Diag($"Edelina SelectString open with {master.Entries.Length} options.");
-
-            if (preferTurali)
+            var idx = FindVoucherMenuIndex(master.Entries.Select(e => e.Text).ToArray(), preferTurali);
+            if (idx >= 0)
             {
-                for (var i = 0; i < master.Entries.Length; i++)
-                {
-                    var text = master.Entries[i].Text;
-                    if (!string.IsNullOrEmpty(text) && text.Contains("Turali", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Diag($"Found Turali SelectString entry at index {i}: '{text}'");
-                        master.Entries[i].Select();
-                        return WaitUntilTimed(AnyEdelinaShopOpen, SubmenuWaitMs, "wait-turali-shop");
-                    }
-                }
+                Diag($"Edelina SelectString: selecting [{idx}] '{master.Entries[idx].Text}'.");
+                master.Entries[idx].Select();
+                return true;
             }
+        }
+        return false;
+    }
 
-            for (var i = 0; i < master.Entries.Length; i++)
+    private int FindVoucherMenuIndex(string[] entries, bool preferTurali)
+    {
+        if (entries.Length == 0) return -1;
+
+        Diag($"Edelina menu options ({entries.Length}): {string.Join(" | ", entries.Select((t, i) => $"[{i}] {t}"))}");
+
+        if (preferTurali)
+        {
+            for (var i = 0; i < entries.Length; i++)
             {
-                var text = master.Entries[i].Text;
-                if (!string.IsNullOrEmpty(text) &&
-                    (text.Contains("Bicolor", StringComparison.OrdinalIgnoreCase)
-                     || text.Contains("Voucher", StringComparison.OrdinalIgnoreCase)))
-                {
-                    Diag($"Found Bicolor SelectString entry at index {i}: '{text}'");
-                    master.Entries[i].Select();
-                    return WaitUntilTimed(AnyEdelinaShopOpen, SubmenuWaitMs, "wait-bicolor-shop");
-                }
+                if (!string.IsNullOrEmpty(entries[i]) && entries[i].Contains("Turali", StringComparison.OrdinalIgnoreCase))
+                    return i;
             }
         }
 
-        return Task.CompletedTask;
+        for (var i = 0; i < entries.Length; i++)
+        {
+            if (!string.IsNullOrEmpty(entries[i])
+                && (entries[i].Contains("Bicolor", StringComparison.OrdinalIgnoreCase)
+                    || entries[i].Contains("Voucher", StringComparison.OrdinalIgnoreCase)))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static unsafe int CurrentVoucherCount(uint voucherItemId)
