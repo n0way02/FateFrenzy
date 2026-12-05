@@ -48,7 +48,7 @@ public sealed partial class AutoFate
         // 2. Master Seller or Solo reached 500 vouchers -> go exchange at Edelina in Mor Dhona
         if (Plugin.Cfg.MountRole is MountAutomationRole.MasterSeller or MountAutomationRole.Solo)
         {
-            if (voucherCount >= 500)
+            if (voucherCount >= 500 && (Environment.TickCount64 - AutoMountExchange.LastFailedAtMs) >= 60_000)
             {
                 Diag($"500 vouchers reached ({voucherCount}/500); queueing mount exchange at Edelina.");
                 session.PendingMountExchange = true;

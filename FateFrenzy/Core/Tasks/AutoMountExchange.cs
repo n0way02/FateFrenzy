@@ -39,6 +39,7 @@ public sealed class AutoMountExchange : AutoCommon
     private const int SettleDelayMs = 500;
 
     public bool ExchangeSuccess { get; private set; }
+    internal static long LastFailedAtMs { get; set; }
 
     protected override async Task Execute()
     {
@@ -150,16 +151,25 @@ public sealed class AutoMountExchange : AutoCommon
 
             Status = "Selecting Mount Whistle";
             var bought = false;
+            var loggedShopDump = false;
             var selectDeadline = Environment.TickCount64 + ShopListPopulateWaitMs;
             while (Environment.TickCount64 < selectDeadline && !CancelToken.IsCancellationRequested)
             {
                 if (ShopInteraction.ShopExchangeCurrencyOpen())
+                {
                     bought = ShopInteraction.BuyFromCurrencyShop(targetItemId, 1);
+                    if (!bought)
+                        bought = BuyFromAddonByName(AfgConstants.AddonNames.ShopExchangeCurrency, targetItemId, logDump: !loggedShopDump);
+                    loggedShopDump = true;
+                }
                 else if (IsShopExchangeItemOpen())
-                    bought = BuyFromExchangeItemShop(targetItemId);
+                {
+                    bought = BuyFromAddonByName("ShopExchangeItem", targetItemId, logDump: !loggedShopDump);
+                    loggedShopDump = true;
+                }
 
                 if (bought) break;
-                await DelayMs(200);
+                await DelayMs(250);
             }
 
             ErrorIf(!bought,
@@ -186,6 +196,8 @@ public sealed class AutoMountExchange : AutoCommon
         }
         finally
         {
+            if (!ExchangeSuccess)
+                CloseAllEdelinaMenus();
             if (armedTextAdvance)
                 DisableTextAdvance();
         }
@@ -305,11 +317,14 @@ public sealed class AutoMountExchange : AutoCommon
                 && reclickCount < 2
                 && now - lastActionAt >= 3_000
                 && CurrentVoucherCount(targetVoucherId) >= vouchersBefore
-                && IsShopExchangeItemOpen())
+                && AnyEdelinaShopOpen())
             {
                 reclickCount++;
-                Diag($"No confirm/Request dialog after 3s; retrying BuyFromExchangeItemShop (attempt #{reclickCount + 1}).");
-                BuyFromExchangeItemShop(targetItemId);
+                Diag($"No confirm/Request dialog after 3s; retrying shop click (attempt #{reclickCount + 1}).");
+                if (IsShopExchangeItemOpen())
+                    BuyFromAddonByName("ShopExchangeItem", targetItemId, logDump: false);
+                else if (ShopInteraction.ShopExchangeCurrencyOpen())
+                    BuyFromAddonByName(AfgConstants.AddonNames.ShopExchangeCurrency, targetItemId, logDump: false);
                 lastActionAt = now;
             }
 
@@ -416,63 +431,160 @@ public sealed class AutoMountExchange : AutoCommon
         return false;
     }
 
-    private static unsafe bool BuyFromExchangeItemShop(uint targetItemId)
+    private static unsafe bool TryFindInListsRecursive(AtkUldManager* uld, string addonName, string targetItemName, AtkUnitBase* addon, List<string> seenEntries, int depth = 0)
     {
-        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>("ShopExchangeItem", out var addon) || !GenericHelpers.IsAddonReady(addon))
-            return false;
+        if (uld == null || depth > 5) return false;
 
-        var rawTargetName = Svc.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>()?.GetRowOrDefault(targetItemId)?.Name.ExtractText() ?? "Ty'aitya Whistle";
-        var targetItemName = NormalizeShopName(rawTargetName);
-
-        // Scan AtkComponentList in ShopExchangeItem for matching item name
-        for (var n = 0; n < addon->UldManager.NodeListCount; n++)
+        for (var n = 0; n < uld->NodeListCount; n++)
         {
-            var node = addon->UldManager.NodeList[n];
+            var node = uld->NodeList[n];
             if (node == null || node->Type != NodeType.Component) continue;
             var compNode = (AtkComponentNode*)node;
-            if (compNode->Component == null || compNode->Component->GetComponentType() != ComponentType.List) continue;
+            if (compNode->Component == null) continue;
 
-            var list = (AtkComponentList*)compNode->Component;
-            var maxRows = Math.Min(list->ListLength, list->AllocatedItemRendererListLength);
-            if (maxRows <= 0 || list->ItemRendererList == null) continue;
-
-            for (var row = 0; row < maxRows; row++)
+            var compType = compNode->Component->GetComponentType();
+            if (compType is ComponentType.List or ComponentType.TreeList)
             {
-                var renderer = list->ItemRendererList[row].AtkComponentListItemRenderer;
-                if (renderer == null) continue;
-
-                var uld = &renderer->AtkComponentButton.AtkComponentBase.UldManager;
-                if (FindTextInUldManager(uld, targetItemName, out var matchedText))
+                var list = (AtkComponentList*)compNode->Component;
+                var maxRows = Math.Min(list->ListLength, list->AllocatedItemRendererListLength);
+                if (maxRows > 0 && list->ItemRendererList != null)
                 {
-                    var itemIndex = renderer->ListItemIndex >= 0 ? renderer->ListItemIndex : row;
-                    Svc.Log.Info($"[FateFrenzy] ShopExchangeItem: found '{matchedText}' at row={row} (ListItemIndex={itemIndex}), firing Callback(0, {itemIndex}, 1).");
-                    Callback.Fire(addon, true, 0, itemIndex, 1);
+                    for (var row = 0; row < maxRows; row++)
+                    {
+                        var renderer = list->ItemRendererList[row].AtkComponentListItemRenderer;
+                        if (renderer == null) continue;
+
+                        var rowUld = &renderer->AtkComponentButton.AtkComponentBase.UldManager;
+                        if (FindTextInUldManager(rowUld, targetItemName, out var matchedText))
+                        {
+                            var itemIndex = renderer->ListItemIndex >= 0 ? renderer->ListItemIndex : row;
+                            Svc.Log.Info($"[FateFrenzy] {addonName} ({compType}, depth={depth}): found '{matchedText}' at row={row} (ListItemIndex={itemIndex}), firing Callback(0, {itemIndex}, 1).");
+                            Callback.Fire(addon, true, 0, itemIndex, 1);
+                            return true;
+                        }
+
+                        // Collect first text per row for diagnostics
+                        if (seenEntries.Count < 20 && TryGetFirstText(rowUld, out var sample))
+                            seenEntries.Add($"[{row}:{renderer->ListItemIndex}] {sample}");
+                    }
+                }
+            }
+            else if (depth < 5)
+            {
+                if (TryFindInListsRecursive(&compNode->Component->UldManager, addonName, targetItemName, addon, seenEntries, depth + 1))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static unsafe bool TryGetFirstText(AtkUldManager* uld, out string text, int depth = 0)
+    {
+        text = string.Empty;
+        if (uld == null || depth > 2) return false;
+
+        for (var j = 0; j < uld->NodeListCount; j++)
+        {
+            var child = uld->NodeList[j];
+            if (child == null) continue;
+            if (child->Type == NodeType.Text)
+            {
+                var t = NormalizeShopName(((AtkTextNode*)child)->NodeText.ToString());
+                if (!string.IsNullOrEmpty(t))
+                {
+                    text = t;
+                    return true;
+                }
+            }
+            else if (depth < 2 && child->Type == NodeType.Component)
+            {
+                var comp = (AtkComponentNode*)child;
+                if (comp->Component != null && TryGetFirstText(&comp->Component->UldManager, out text, depth + 1))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static unsafe bool BuyFromAddonByName(string addonName, uint targetItemId, bool logDump)
+    {
+        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(addonName, out var addon) || !GenericHelpers.IsAddonReady(addon))
+            return false;
+
+        var itemSheet = Svc.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>();
+        var rawTargetName = itemSheet?.GetRowOrDefault(targetItemId)?.Name.ExtractText() ?? "Ty'aitya Whistle";
+        var targetItemName = NormalizeShopName(rawTargetName);
+
+        // 1. Recursive scan of ALL AtkComponentList / TreeList nodes in the addon
+        var seenListEntries = new List<string>();
+        if (TryFindInListsRecursive(&addon->UldManager, addonName, targetItemName, addon, seenListEntries))
+            return true;
+
+        // 2. Universal AtkValues scan by exact ItemId (UInt) — no hardcoded offsets!
+        //    When we find targetItemId at AtkValues[m], count contiguous valid item IDs before m to get the 0-based row index.
+        if (itemSheet != null && addon->AtkValuesCount > 0)
+        {
+            for (var i = 0; i < addon->AtkValuesCount; i++)
+            {
+                var val = addon->AtkValues[i];
+                if (val.Type == AtkValueType.UInt && val.UInt == targetItemId)
+                {
+                    var row = 0;
+                    for (var back = i - 1; back >= 0 && row < 100; back--)
+                    {
+                        var prev = addon->AtkValues[back];
+                        if (prev.Type != AtkValueType.UInt || prev.UInt < 100) break;
+                        var prevItem = itemSheet.GetRowOrDefault(prev.UInt);
+                        if (prevItem is null || string.IsNullOrEmpty(prevItem.Value.Name.ExtractText())) break;
+                        row++;
+                    }
+                    Svc.Log.Info($"[FateFrenzy] {addonName} (AtkValues UInt): found ItemId={targetItemId} at AtkValues[{i}] -> row={row}, firing Callback(0, {row}, 1).");
+                    Callback.Fire(addon, true, 0, row, 1);
                     return true;
                 }
             }
         }
 
-        // Fallback: also scan ShopExchangeItem AtkValues for item names (handles scrolled/virtualized list items)
-        var itemCount = addon->AtkValuesCount > 1 ? addon->AtkValues[1].Int : 0;
-        if (itemCount > 0 && itemCount < 200)
+        // 3. Universal AtkValues scan by String containing targetItemName — no hardcoded offsets!
+        var seenStrings = new List<string>();
+        for (var i = 0; i < addon->AtkValuesCount; i++)
         {
-            for (var i = 0; i < itemCount; i++)
+            var val = addon->AtkValues[i];
+            if (val.Type is AtkValueType.String or AtkValueType.ConstString or AtkValueType.ManagedString
+                && val.String.Value != null)
             {
-                var nameIdx = 3 + i;
-                if (nameIdx >= addon->AtkValuesCount) break;
-                var val = addon->AtkValues[nameIdx];
-                if (val.Type is AtkValueType.String or AtkValueType.ConstString or AtkValueType.ManagedString
-                    && val.String.Value != null)
+                var str = NormalizeShopName(Dalamud.Memory.MemoryHelper.ReadSeStringNullTerminated((nint)val.String.Value).TextValue);
+                if (string.IsNullOrEmpty(str)) continue;
+
+                if (seenStrings.Count < 25)
+                    seenStrings.Add($"[{i}]='{str}'");
+
+                if (str.Contains(targetItemName, StringComparison.OrdinalIgnoreCase))
                 {
-                    var str = NormalizeShopName(Dalamud.Memory.MemoryHelper.ReadSeStringNullTerminated((nint)val.String.Value).TextValue);
-                    if (!string.IsNullOrEmpty(str) && str.Contains(targetItemName, StringComparison.OrdinalIgnoreCase))
+                    // Count how many consecutive shop item names precede index i (handles both stride=1 and structured blocks)
+                    var row = 0;
+                    for (var back = i - 1; back >= 0 && row < 100; back--)
                     {
-                        Svc.Log.Info($"[FateFrenzy] ShopExchangeItem (AtkValues): found '{str}' at row {i}, firing Callback(0, {i}, 1).");
-                        Callback.Fire(addon, true, 0, i, 1);
-                        return true;
+                        var prev = addon->AtkValues[back];
+                        if (prev.Type is not (AtkValueType.String or AtkValueType.ConstString or AtkValueType.ManagedString) || prev.String.Value == null)
+                            break;
+                        var prevStr = NormalizeShopName(Dalamud.Memory.MemoryHelper.ReadSeStringNullTerminated((nint)prev.String.Value).TextValue);
+                        if (string.IsNullOrEmpty(prevStr)) break;
+                        row++;
                     }
+
+                    Svc.Log.Info($"[FateFrenzy] {addonName} (AtkValues String): found '{str}' at AtkValues[{i}] -> row={row}, firing Callback(0, {row}, 1).");
+                    Callback.Fire(addon, true, 0, row, 1);
+                    return true;
                 }
             }
+        }
+
+        if (logDump)
+        {
+            Svc.Log.Warning($"[FateFrenzy] {addonName} dump (target='{targetItemName}', id={targetItemId}, AtkValuesCount={addon->AtkValuesCount}, Nodes={addon->UldManager.NodeListCount}): "
+                + $"ListEntries=[{string.Join(", ", seenListEntries)}] | AtkStrings=[{string.Join(", ", seenStrings)}]");
         }
 
         return false;

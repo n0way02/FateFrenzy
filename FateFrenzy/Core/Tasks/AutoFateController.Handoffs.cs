@@ -97,7 +97,8 @@ internal sealed partial class AutoFateController
                 }
                 if (!exchange.ExchangeSuccess)
                 {
-                    Diag("AutoMountExchange did not acquire whistle; resuming FATE grind instead of looping.");
+                    AutoMountExchange.LastFailedAtMs = Environment.TickCount64;
+                    Diag("AutoMountExchange did not acquire whistle; resuming FATE grind (60s retry cooldown) instead of looping.");
                     var resumeIndex = ResumeIndexFor(owningSession.PendingMountExchangeFromZone ?? owningSession.PendingVoucherHandoffFromZone);
                     owningSession.PendingMountExchangeFromZone = null;
                     owningSession.PendingVoucherHandoffFromZone = null;
@@ -105,6 +106,7 @@ internal sealed partial class AutoFateController
                     else EndRun(owningSession);
                     return;
                 }
+                AutoMountExchange.LastFailedAtMs = 0;
                 HandlePostFateHandoffs(owningSession);
             });
             return;
