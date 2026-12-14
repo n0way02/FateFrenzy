@@ -82,9 +82,12 @@ public static class UniversalisPriceService
     }
 
     /// <summary>
-    /// Computes optimal listing price with Anti-Bait protection.
-    /// Competitor prices below floorPrice are ignored as troll bait.
-    /// Competitor prices above floorPrice are undercut by undercutAmount.
+    /// Computes optimal listing price with Anti-Bait protection and target-price cap.
+    /// - Competitor prices below floorPrice are ignored as troll bait.
+    /// - If no valid competitor is below initialPrice (e.g. market is 67M and initialPrice is 63M),
+    ///   lists at exact initialPrice (63M).
+    /// - If a valid competitor is below initialPrice (e.g. 62M &lt; 63M), undercuts the competitor
+    ///   by undercutAmount while respecting floorPrice.
     /// </summary>
     public static long CalculateUndercutPrice(
         UniversalisResponse? marketData,
@@ -123,7 +126,7 @@ public static class UniversalisPriceService
             }
         }
 
-        if (!foundValidCompetitor)
+        if (!foundValidCompetitor || validCompetitorPrice >= initialPrice)
         {
             return initialPrice;
         }
