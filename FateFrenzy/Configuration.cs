@@ -166,7 +166,17 @@ public sealed class Configuration : IPluginConfiguration
     public bool DiscordNotifyOnGoalReached { get; set; } = true;
     public bool DiscordNotifyOnRunStopped { get; set; } = false;
 
-    public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
+    public void Save()
+    {
+        try
+        {
+            Plugin.PluginInterface.SavePluginConfig(this);
+        }
+        catch (Exception ex)
+        {
+            ECommons.DalamudServices.Svc.Log.Warning(ex, "[FateFrenzy] Failed to save plugin config (Dalamud ReliableFileStorage transient error); continuing safely.");
+        }
+    }
 
     public void SaveDebounced()
     {
