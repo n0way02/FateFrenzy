@@ -287,6 +287,10 @@ public sealed class ConfigWindow : Window, IDisposable
             UrlActions.OpenInBrowser("https://ko-fi.com/n0way02");
         Styling.VSpace(3f);
 
+        if (DrawLinkPill(FontAwesomeIcon.Heart, "Support on Patreon", Styling.AccentRose))
+            UrlActions.OpenInBrowser("https://www.patreon.com/cw/n0way02");
+        Styling.VSpace(3f);
+
         if (DrawLinkPill(FontAwesomeIcon.Code, "FateFrenzy GitHub", Styling.AccentMint))
             UrlActions.OpenInBrowser("https://github.com/n0way02/FateFrenzy");
 

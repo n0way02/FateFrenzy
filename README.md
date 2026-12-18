@@ -13,6 +13,7 @@
   <a href="https://n0wayplugins.discloud.app"><img src="https://img.shields.io/badge/Hub-n0way_Plugins-6410C9?style=for-the-badge" alt="n0way Plugins Hub" /></a>
   <img src="https://img.shields.io/badge/Dalamud-API_15-FFE600?style=for-the-badge" alt="API 15" />
   <a href="https://ko-fi.com/n0way02"><img src="https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
+  <a href="https://www.patreon.com/cw/n0way02"><img src="https://img.shields.io/badge/Support-Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white" alt="Patreon" /></a>
   <a href="https://github.com/n0way02/FateFrenzy/issues/new"><img src="https://img.shields.io/badge/Report-Issue-24292F?style=for-the-badge&logo=github&logoColor=white" alt="Report Issue" /></a>
 </p>
 
@@ -50,4 +51,4 @@
 
 ## Support & More Plugins
 
-Part of the **[n0way Plugins](https://n0wayplugins.discloud.app)** collection. If you enjoy FateFrenzy, consider supporting development on **[Ko-fi](https://ko-fi.com/n0way02)**!
+Part of the **[n0way Plugins](https://n0wayplugins.discloud.app)** collection. If you enjoy FateFrenzy, consider supporting development on **[Ko-fi](https://ko-fi.com/n0way02)** or **[Patreon](https://www.patreon.com/cw/n0way02)**!

@@ -29,7 +29,16 @@ internal static class TopToolbar
         using (ImRaii.PushFont(UiBuilder.IconFont))
         using (ImRaii.PushColor(ImGuiCol.Text, Styling.AccentRose))
             supportClicked = ImGui.Button(supportLabel + "##support");
-        HoverTip("Support me on Ko-fi\nhttps://ko-fi.com/n0way02");
+        HoverTip("Support me on Ko-fi or Patreon");
+        if (supportClicked) ImGui.OpenPopup("##FfSupportMenu");
+        if (ImGui.BeginPopup("##FfSupportMenu"))
+        {
+            if (ImGui.MenuItem("Ko-fi  (ko-fi.com/n0way02)"))
+                UrlActions.OpenInBrowser("https://ko-fi.com/n0way02");
+            if (ImGui.MenuItem("Patreon  (patreon.com/cw/n0way02)"))
+                UrlActions.OpenInBrowser("https://www.patreon.com/cw/n0way02");
+            ImGui.EndPopup();
+        }
 
         ImGui.SameLine();
         bool webClicked;
@@ -63,7 +72,6 @@ internal static class TopToolbar
             gearClicked = ImGui.Button(gearLabel + "##gear");
         HoverTip("Settings");
 
-        if (supportClicked) UrlActions.OpenInBrowser("https://ko-fi.com/n0way02");
         if (webClicked) UrlActions.OpenInBrowser("https://n0wayplugins.discloud.app/tracker");
         if (statsClicked) plugin.ToggleHistoryUi();
         if (plugClicked) plugin.ToggleDependenciesUi();
