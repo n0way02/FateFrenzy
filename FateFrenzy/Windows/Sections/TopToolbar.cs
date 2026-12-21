@@ -16,6 +16,7 @@ internal static class TopToolbar
         var webLabel = FontAwesomeIcon.Globe.ToIconString();
         var statsLabel = FontAwesomeIcon.ChartLine.ToIconString();
         var plugLabel = FontAwesomeIcon.Plug.ToIconString();
+        var bugLabel = FontAwesomeIcon.Bug.ToIconString();
         var infoLabel = FontAwesomeIcon.InfoCircle.ToIconString();
         var gearLabel = FontAwesomeIcon.Cog.ToIconString();
 
@@ -26,7 +27,7 @@ internal static class TopToolbar
         var spacingX = ImGui.GetStyle().ItemSpacing.X;
         var supportW = 76f;
         var supportH = MathF.Max(28f, ImGui.GetFrameHeight());
-        var totalW = btnW * 5 + supportW + spacingX * 5;
+        var totalW = btnW * 6 + supportW + spacingX * 6;
         ImGui.SameLine(ImGui.GetContentRegionAvail().X + ImGui.GetCursorPosX() - totalW);
 
         var rowY = ImGui.GetCursorPosY();
@@ -56,6 +57,14 @@ internal static class TopToolbar
 
         ImGui.SameLine();
         ImGui.SetCursorPosY(rowY + iconYOffset);
+        bool bugClicked;
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        using (ImRaii.PushColor(ImGuiCol.Text, Styling.AccentRose))
+            bugClicked = ImGui.Button(bugLabel + "##reportbug");
+        HoverTip("Report a Bug / Suggest a Feature (GitHub Issues)");
+
+        ImGui.SameLine();
+        ImGui.SetCursorPosY(rowY + iconYOffset);
         bool infoClicked;
         using (ImRaii.PushFont(UiBuilder.IconFont))
             infoClicked = ImGui.Button(infoLabel + "##about");
@@ -80,6 +89,7 @@ internal static class TopToolbar
         if (webClicked) UrlActions.OpenInBrowser("https://n0wayplugins.discloud.app/tracker");
         if (statsClicked) plugin.ToggleHistoryUi();
         if (plugClicked) plugin.ToggleDependenciesUi();
+        if (bugClicked) UrlActions.OpenInBrowser("https://github.com/n0way02/FateFrenzy/issues/new");
         if (infoClicked) plugin.ToggleAboutUi();
         if (gearClicked) plugin.ToggleConfigUi();
     }
