@@ -15,7 +15,7 @@ internal static class AfgConstants
 
     // Game-imposed Bicolor Gemstone wallet cap.
     public const int BicolorCap = 1500;
-    public const int FollowUpWaitMs = 15_000;
+    public const int FollowUpWaitMs = 25_000;
 
     // Shared throttle for game-addon interactions; distinct from SaveThrottleMs even though both equal 500.
     public const int AddonInteractThrottleMs = 500;

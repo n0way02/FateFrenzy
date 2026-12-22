@@ -146,13 +146,20 @@ public sealed partial class AutoFate
 
     private static bool IsPlayerKO() => Svc.Condition[ConditionFlag.Unconscious];
 
+    // Fallback map for chain FATEs whose Lumina HasFollowUp flag is false or whose sequel uses a different Location ID.
+    private static readonly Dictionary<string, string> KnownFollowUpNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Domo Arigato"] = "Mr. Roboto",
+    };
+
     private void StartFollowUpWatch(uint parentFateId)
     {
         var sheet = Svc.Data.GetExcelSheet<Lumina.Excel.Sheets.Fate>();
         var parent = sheet?.GetRowOrDefault(parentFateId);
-        if (parent?.HasFollowUp != true) return;
+        var parentName = parent?.Name.ExtractText() ?? string.Empty;
+        if (parent?.HasFollowUp != true && !KnownFollowUpNames.ContainsKey(parentName)) return;
         if (followUpFateId != parentFateId)
-            Diag($"Watching for follow-up to FATE {parentFateId} for {FollowUpWatchMs/1000}s");
+            Diag($"Watching for follow-up to FATE {parentFateId} ({parentName}) for {FollowUpWatchMs / 1000}s");
         followUpFateId = parentFateId;
         followUpWatchUntilMs = Environment.TickCount64 + FollowUpWatchMs;
     }
@@ -164,13 +171,21 @@ public sealed partial class AutoFate
         var row = sheet?.GetRowOrDefault(fateId);
         if (row is null) { followUpFateId = null; return false; }
 
+        var parentName = row.Value.Name.ExtractText();
         var locationId = row.Value.Location;
-        if (locationId != 0 && PublicEvent.Fates is { } fates &&
-            fates.Any(f => f.Id > fateId && sheet?.GetRowOrDefault(f.Id)?.Location == locationId))
+        if (PublicEvent.Fates is { } fates)
         {
-            Diag($"Follow-up FATE detected for parent {fateId}; resuming");
-            followUpFateId = null;
-            return false;
+            var locationMatch = locationId != 0 &&
+                fates.Any(f => f.Id > fateId && sheet?.GetRowOrDefault(f.Id)?.Location == locationId);
+            var namedMatch = KnownFollowUpNames.TryGetValue(parentName, out var expectedSequel) &&
+                fates.Any(f => string.Equals(sheet?.GetRowOrDefault(f.Id)?.Name.ExtractText(), expectedSequel, StringComparison.OrdinalIgnoreCase));
+
+            if (locationMatch || namedMatch)
+            {
+                Diag($"Follow-up FATE detected for parent {fateId} ({parentName}); resuming");
+                followUpFateId = null;
+                return false;
+            }
         }
 
         if (Environment.TickCount64 >= followUpWatchUntilMs)
