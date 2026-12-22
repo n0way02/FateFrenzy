@@ -197,7 +197,14 @@ public sealed partial class AutoFate
             return;
         }
 
-        await PrepareForTeleport($"fate-approach-{fateId}");
+        await PrepareForTeleport($"fate-approach-{fateId}", dismountRequired: false);
+        if (CancelToken.IsCancellationRequested) return;
+
+        // Direct native Teleport works while flying in mid-air without landing or dismounting!
+        if (aetheryte.Id != 0 && await TryDirectAetheryteTeleport(zone.TerritoryId, aetheryte.Id, aetheryte.Position, $"fate-approach-{fateId}", allowSameZone: true))
+            return;
+
+        await PrepareForTeleport($"fate-approach-{fateId}-clib", dismountRequired: true);
         if (CancelToken.IsCancellationRequested) return;
 
         var op = new MoveOp(o => o.Teleport(zone.TerritoryId, aetheryte.Position, allowSameZoneTeleport: true));
@@ -229,7 +236,14 @@ public sealed partial class AutoFate
             return await TeleportToLocalCrystal(zone.TerritoryId, aetheryte.Name, aetheryte.Position);
         }
 
-        await PrepareForTeleport($"teleport-recovery-{fateId}");
+        await PrepareForTeleport($"teleport-recovery-{fateId}", dismountRequired: false);
+        if (CancelToken.IsCancellationRequested) return false;
+
+        // Direct native Teleport works while flying in mid-air without landing or dismounting!
+        if (aetheryte.Id != 0 && await TryDirectAetheryteTeleport(zone.TerritoryId, aetheryte.Id, aetheryte.Position, $"teleport-recovery-{fateId}", allowSameZone: true))
+            return true;
+
+        await PrepareForTeleport($"teleport-recovery-{fateId}-clib", dismountRequired: true);
         if (CancelToken.IsCancellationRequested) return false;
 
         // Capture position AFTER any dismount so a flight descent isn't mistaken for teleport progress.
@@ -363,6 +377,21 @@ public sealed partial class AutoFate
                 Diag($"BossMod.Presets.Create returned false for '{preset}'.");
         }
         presetEnsured = true;
+    }
+
+    protected override void SetAggroCombatActive(bool active)
+    {
+        if (active)
+        {
+            var preset = string.IsNullOrWhiteSpace(Plugin.Cfg.CombatPresetName)
+                ? AfgConstants.BundledCombatPresetName
+                : Plugin.Cfg.CombatPresetName;
+            AssertPresetActive(preset);
+        }
+        else
+        {
+            ClearActiveCombatPreset();
+        }
     }
 
     private void AssertPresetActive(string preset)

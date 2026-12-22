@@ -1,3 +1,4 @@
+using FateFrenzy.Core.Game.Fates;
 using FateFrenzy.Core.Ipc;
 using FateFrenzy.Core.Zones;
 using clib.TaskSystem;
@@ -7,7 +8,10 @@ using ECommons.Automation;
 using ECommons.UIHelpers.AddonMasterImplementations;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using ECommons.DalamudServices;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.Types;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using System;
 using System.Numerics;
 using System.Threading.Tasks;
@@ -41,35 +45,39 @@ public abstract partial class AutoCommon
         return tags.Count == 0 ? "grounded" : string.Join(",", tags);
     }
 
-    // Teleport can only cast from solid ground: flying, diving, or swimming all leave clib spinning on a
-    // cast that never starts (the 2026-05-30 wedges). Off the ground in any of those states => the char
-    // is somewhere clib's own dismount can't recover from.
-    private static bool NotOnSolidGround()
-        => Svc.Condition[ConditionFlag.InFlight]
-        || Svc.Condition[ConditionFlag.Diving]
+    // Teleport can be cast while mounted or flying in mid-air! Only diving or swimming actually
+    // prevents casting Teleport in FFXIV, so we only need to relocate to dry ground from water.
+    private static bool IsInWater()
+        => Svc.Condition[ConditionFlag.Diving]
         || Svc.Condition[ConditionFlag.Swimming];
 
-    // Pre-teleport gate for every teleport entry path. (1) stop any lingering vnav movement (BeingMoved
-    // blocks the cast); (2) wait for combat/cast to clear; (3) if off the ground (air/water), walk to the
-    // nearest reachable mesh point to land/surface — clib's Teleport never casts otherwise and just spins;
-    // (4) dismount. The 2026-05-30 wedges (a flying mount over no landing; a water FATE leaving the char in
-    // the creek) both come down to "can't cast Teleport from here" with no recovery.
-    internal async Task PrepareForTeleport(string scope)
+    // Hook overridden by AutoFate to arm/disarm the configured combat rotation plugin when clearing
+    // stray aggro mobs that would otherwise block teleporting.
+    protected virtual void SetAggroCombatActive(bool active) { }
+
+    // Pre-teleport gate for every teleport entry path:
+    // (1) stop any lingering vnav movement so the character is stationary (moving cancels Teleport);
+    // (2) if InCombat, target & kill the aggroing mob(s) instead of sitting idle taking hits;
+    // (3) wait for any active cast/zoning/Lifestream transition to finish;
+    // (4) only relocate to ground if in water (Diving/Swimming) — NEVER land or dismount from flight!
+    internal async Task PrepareForTeleport(string scope, bool dismountRequired = false)
     {
         NavmeshIPC.Instance.Stop();
 
-        if (Svc.Condition[ConditionFlag.InCombat]
-            || Svc.Condition[ConditionFlag.Casting]
+        if (Svc.Condition[ConditionFlag.InCombat])
+            await ClearAggroMobsBeforeTeleport(scope);
+        if (CancelToken.IsCancellationRequested) return;
+
+        if (Svc.Condition[ConditionFlag.Casting]
             || Svc.Condition[ConditionFlag.Casting87]
             || Svc.Condition[ConditionFlag.BetweenAreas]
             || Svc.Condition[ConditionFlag.BetweenAreas51]
             || LifestreamIPC.IsBusy())
         {
-            Status = "Waiting for combat/teleport to clear";
-            Diag($"{scope}: combat/casting/zoning ({ConditionTag()}), waiting up to {TeleportCombatClearMs / 1000}s for a castable window");
+            Status = "Waiting for cast/teleport to clear";
+            Diag($"{scope}: casting/zoning ({ConditionTag()}), waiting up to {TeleportCombatClearMs / 1000}s for a castable window");
             await WaitUntilTimed(
-                () => !Svc.Condition[ConditionFlag.InCombat]
-                   && !Svc.Condition[ConditionFlag.Casting]
+                () => !Svc.Condition[ConditionFlag.Casting]
                    && !Svc.Condition[ConditionFlag.Casting87]
                    && !Svc.Condition[ConditionFlag.BetweenAreas]
                    && !Svc.Condition[ConditionFlag.BetweenAreas51]
@@ -78,14 +86,176 @@ public abstract partial class AutoCommon
         }
         if (CancelToken.IsCancellationRequested) return;
 
-        if (NotOnSolidGround()) await GroundForTeleport(scope);
+        if (IsInWater()) await GroundForTeleport(scope);
         if (CancelToken.IsCancellationRequested) return;
+
+        if (dismountRequired)
+        {
+            if (Svc.Condition[ConditionFlag.InFlight]) await GroundForTeleport(scope);
+            if (CancelToken.IsCancellationRequested) return;
+            if (Svc.Condition[ConditionFlag.Mounted])
+            {
+                Diag($"{scope}: dismounting before fallback teleport ({ConditionTag()})");
+                await RunCancellable(new MoveOp(o => o.DismountNow()), DismountForTeleportMs, $"{scope}-dismount");
+            }
+        }
+        else
+        {
+            // Brief settle so any momentum from flight/movement stops before casting Teleport mid-air.
+            await DelayMs(300);
+        }
+    }
+
+    // If a stray overworld mob aggroed the player before a teleport, target it and arm combat
+    // so the bot kills it cleanly instead of standing still getting hit for 30s.
+    private async Task ClearAggroMobsBeforeTeleport(string scope)
+    {
+        Status = "Clearing aggro mob before teleport";
+        Diag($"{scope}: InCombat ({ConditionTag()}) before teleport; engaging aggroing mob(s)");
 
         if (Svc.Condition[ConditionFlag.Mounted])
         {
-            Diag($"{scope}: dismounting before teleport ({ConditionTag()})");
-            await RunCancellable(new MoveOp(o => o.DismountNow()), DismountForTeleportMs, $"{scope}-dismount");
+            await RunCancellable(new MoveOp(o => o.DismountNow()), DismountForTeleportMs, $"{scope}-aggro-dismount");
+            if (CancelToken.IsCancellationRequested) return;
         }
+
+        var armed = false;
+        try
+        {
+            var deadline = Environment.TickCount64 + TeleportCombatClearMs;
+            while (Svc.Condition[ConditionFlag.InCombat]
+                   && Environment.TickCount64 < deadline
+                   && !CancelToken.IsCancellationRequested)
+            {
+                var mob = FindNearestAggroMob();
+                if (mob is not null)
+                {
+                    if (Svc.Targets.Target?.GameObjectId != mob.GameObjectId)
+                        Svc.Targets.Target = mob;
+
+                    if (!armed)
+                    {
+                        SetAggroCombatActive(true);
+                        armed = true;
+                    }
+                }
+                await DelayMs(250);
+            }
+        }
+        finally
+        {
+            if (armed) SetAggroCombatActive(false);
+        }
+    }
+
+    private static IBattleNpc? FindNearestAggroMob()
+    {
+        var player = Svc.Objects.LocalPlayer;
+        if (player is null) return null;
+
+        var playerId = player.GameObjectId;
+        var playerPos = player.Position;
+        IBattleNpc? bestTargetingMe = null;
+        var bestTargetingMeDistSq = float.MaxValue;
+        IBattleNpc? bestNearbyHostile = null;
+        var bestNearbyDistSq = 25f * 25f;
+
+        foreach (var obj in Svc.Objects)
+        {
+            if (obj is not IBattleNpc npc) continue;
+            if (!FateMobScanner.IsHostileBattleNpc(npc)) continue;
+
+            var distSq = Vector3.DistanceSquared(playerPos, npc.Position);
+            if (npc.TargetObjectId == playerId)
+            {
+                if (distSq < bestTargetingMeDistSq)
+                {
+                    bestTargetingMeDistSq = distSq;
+                    bestTargetingMe = npc;
+                }
+            }
+            else if ((npc.StatusFlags & StatusFlags.InCombat) != 0 && distSq < bestNearbyDistSq)
+            {
+                bestNearbyDistSq = distSq;
+                bestNearbyHostile = npc;
+            }
+        }
+
+        return bestTargetingMe ?? bestNearbyHostile;
+    }
+
+    // Casts native FFXIV Telepo->Teleport directly (works while flying in mid-air or mounted!).
+    // Returns true if the teleport completed cleanly; returns false so callers can fall back if needed.
+    internal async Task<bool> TryDirectAetheryteTeleport(uint targetTerritoryId, uint aetheryteId, Vector3 aetherytePos, string scope, bool allowSameZone)
+    {
+        if (aetheryteId == 0) return false;
+        var startTerr = Svc.ClientState.TerritoryType;
+        if (!allowSameZone && startTerr == targetTerritoryId) return true;
+
+        var beforePos = Svc.Objects.LocalPlayer?.Position;
+        NavmeshIPC.Instance.Stop();
+
+        var issued = CastDirectTeleport(aetheryteId);
+        if (!issued)
+        {
+            Diag($"{scope}: direct Telepo({aetheryteId}) returned false ({ConditionTag()})");
+            return false;
+        }
+
+        Diag($"{scope}: cast direct mid-air Teleport to aetheryte #{aetheryteId} ({ConditionTag()})");
+
+        // Wait up to 2.5s for cast or zoning to begin
+        var castWaitEnd = Environment.TickCount64 + 2_500;
+        var started = false;
+        while (Environment.TickCount64 < castWaitEnd && !CancelToken.IsCancellationRequested)
+        {
+            if (Svc.Condition[ConditionFlag.Casting]
+                || Svc.Condition[ConditionFlag.Casting87]
+                || Svc.Condition[ConditionFlag.BetweenAreas]
+                || Svc.Condition[ConditionFlag.BetweenAreas51]
+                || (!allowSameZone && Svc.ClientState.TerritoryType == targetTerritoryId))
+            {
+                started = true;
+                break;
+            }
+            await DelayMs(100);
+        }
+
+        if (!started)
+        {
+            Diag($"{scope}: direct Telepo({aetheryteId}) did not begin casting ({ConditionTag()})");
+            return false;
+        }
+
+        // Wait for cast + area transition to complete
+        var doneDeadline = Environment.TickCount64 + 35_000;
+        while (Environment.TickCount64 < doneDeadline && !CancelToken.IsCancellationRequested)
+        {
+            var busy = Svc.Condition[ConditionFlag.Casting]
+                    || Svc.Condition[ConditionFlag.Casting87]
+                    || Svc.Condition[ConditionFlag.BetweenAreas]
+                    || Svc.Condition[ConditionFlag.BetweenAreas51];
+            if (!busy) break;
+            await DelayMs(200);
+        }
+
+        await DelayMs(800);
+
+        if (!allowSameZone)
+            return Svc.ClientState.TerritoryType == targetTerritoryId;
+
+        var afterPos = Svc.Objects.LocalPlayer?.Position;
+        if (afterPos is null) return false;
+        var nearCrystal = Vector3.Distance(afterPos.Value, aetherytePos) <= 40f;
+        var movedFar = beforePos is not null && Vector3.Distance(beforePos.Value, afterPos.Value) >= 25f;
+        return nearCrystal || movedFar;
+    }
+
+    private static unsafe bool CastDirectTeleport(uint aetheryteId)
+    {
+        var telepo = Telepo.Instance();
+        if (telepo is null) return false;
+        return telepo->Teleport(aetheryteId, 0);
     }
 
     // Walk (clib will fly/swim) to the nearest standable mesh point so a teleport can cast. Surfaces from
@@ -249,7 +419,18 @@ public abstract partial class AutoCommon
         for (var i = 1; i <= attempts && !CancelToken.IsCancellationRequested; i++)
         {
             if (Svc.ClientState.TerritoryType == territoryId) return true;
-            await PrepareForTeleport($"{label}#{i}");
+
+            // Attempt 1-2: cast native Telepo directly (works while flying in mid-air, no landing/dismount!).
+            if (ZoneAetherytes.TryFindNearest(territoryId, dest, out var directAetheryte) && directAetheryte.Id != 0)
+            {
+                await PrepareForTeleport($"{label}#{i}", dismountRequired: false);
+                if (CancelToken.IsCancellationRequested) break;
+                if (await TryDirectAetheryteTeleport(territoryId, directAetheryte.Id, directAetheryte.Position, $"{label}#{i}", allowSameZone: false))
+                    return true;
+            }
+
+            // Fallback: clib Teleport (requires grounded/dismounted)
+            await PrepareForTeleport($"{label}#{i}-clib", dismountRequired: true);
             if (CancelToken.IsCancellationRequested) break;
             var op = new MoveOp(o => o.Teleport(territoryId, dest, allowSameZoneTeleport: false));
             await RunCancellable(op, perAttemptTimeoutMs, $"{label}#{i}", StuckDetector.IdleStallAbort(StuckDetector.IdleStallTimeoutMs));
