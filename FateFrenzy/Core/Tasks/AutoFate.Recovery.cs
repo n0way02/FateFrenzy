@@ -8,9 +8,12 @@ using clib.Extensions;
 using clib.TaskSystem;
 using clib.Utils;
 using Dalamud.Game.ClientState.Conditions;
+using ECommons;
 using ECommons.DalamudServices;
+using ECommons.UIHelpers.AddonMasterImplementations;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Fate;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using System.Numerics;
 using System.Threading.Tasks;
 using CSFateManager = FFXIVClientStructs.FFXIV.Client.Game.Fate.FateManager;
@@ -27,9 +30,9 @@ public sealed partial class AutoFate
         var startZoneId = Svc.ClientState.TerritoryType;
         var startPos = Svc.Objects.LocalPlayer?.Position;
 
-        var soloWait = Svc.Party.Length == 0;
+        var soloWait = Svc.Party.Length <= 1;
         Status = soloWait ? "KO — releasing" : "KO — waiting for raise";
-        Diag(soloWait ? "Solo KO: returning home." : "Party KO: waiting up to 30s for a raise.");
+        Diag(soloWait ? "Solo KO: returning home." : "Party KO: waiting up to 15s for a raise.");
 
         var returningHome = soloWait;
         if (soloWait)
@@ -38,8 +41,9 @@ public sealed partial class AutoFate
         }
         else
         {
-            var raiseDeadline = Environment.TickCount64 + RaiseWaitMs;
+            var raiseDeadline = Environment.TickCount64 + Math.Min(RaiseWaitMs, 15_000);
             var accepted = false;
+            var nextAcceptAttemptMs = 0L;
             while (Environment.TickCount64 < raiseDeadline)
             {
                 if (CancelToken.IsCancellationRequested) return;
@@ -49,18 +53,22 @@ public sealed partial class AutoFate
                     accepted = true;
                     break;
                 }
-                if (TryAcceptRaisePrompt())
+
+                // Periodically try accepting an incoming raise prompt, but NEVER assume it succeeded
+                // until IsPlayerKO() actually clears!
+                var now = Environment.TickCount64;
+                if (now >= nextAcceptAttemptMs)
                 {
-                    Diag("Accepted raise prompt programmatically.");
-                    accepted = true;
-                    break;
+                    TryAcceptRaisePrompt();
+                    nextAcceptAttemptMs = now + 1000;
                 }
                 await NextFrame(30);
             }
 
             if (!accepted)
             {
-                Diag("No raise within window; falling back to return-home.");
+                Status = "KO — returning to Home Point";
+                Diag("No raise within window; returning to Home Point.");
                 TriggerReturnHome();
                 returningHome = true;
             }
@@ -90,8 +98,31 @@ public sealed partial class AutoFate
         }
     }
 
-    private void TriggerReturnHome()
+    private unsafe void TriggerReturnHome()
     {
+        // 1. If the "Return to Home Point?" SelectYesno dialog is already open, click Yes directly!
+        if (GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectYesno, out var yesno)
+            && GenericHelpers.IsAddonReady(yesno))
+        {
+            try
+            {
+                var m = new AddonMaster.SelectYesno((nint)yesno);
+                var txt = m.Text ?? "";
+                if (txt.Contains("home point", StringComparison.OrdinalIgnoreCase)
+                    || txt.Contains("return to", StringComparison.OrdinalIgnoreCase)
+                    || txt.Contains("Heimatpunkt", StringComparison.OrdinalIgnoreCase)
+                    || txt.Contains("point de retour", StringComparison.OrdinalIgnoreCase)
+                    || txt.Contains("ホームポイント", StringComparison.Ordinal))
+                {
+                    m.Yes();
+                    Diag("Clicked Yes on Return to Home Point SelectYesno.");
+                    return;
+                }
+            }
+            catch { }
+        }
+
+        // 2. Also dispatch the native Return-Home revive command.
         if (!TryExecuteReviveCommand(ReviveParamReturn))
             Diag("Return-home command dispatch failed.");
     }
