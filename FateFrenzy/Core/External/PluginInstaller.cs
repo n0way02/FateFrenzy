@@ -1,76 +1,104 @@
-using Dalamud.Plugin;
-using ECommons.DalamudServices;
-using ECommons.Reflection;
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
+using Dalamud.Plugin;
+using ECommons.DalamudServices;
+using ECommons.Reflection;
 
 namespace FateFrenzy.Core.External;
 
+/// <summary>
+/// Reliable 1-click plugin installer using Dalamud's internal PluginManager (API 14/15+):
+/// - Serializes installs so multi-plugin "Install Missing" never races on ThirdRepoList/PluginManager.
+/// - Enables existing disabled repos/plugins instead of failing.
+/// - Awaits SetPluginReposFromConfigAsync + WaitForReposAsync before reading PluginManager.AvailablePlugins.
+/// - Invokes InstallPluginAsync(manifest, false, PluginLoadReason.Installer) and LoadAsync(..., inSafeMode: false, default).
+/// </summary>
 public static class PluginInstaller
 {
     private static readonly HashSet<ExternalPlugin> InFlight = [];
+    private static readonly SemaphoreSlim InstallGate = new(1, 1);
 
-    public static bool IsInstalling(ExternalPlugin plugin) => InFlight.Contains(plugin);
+    public static bool IsInstalling(ExternalPlugin plugin)
+    {
+        lock (InFlight) return InFlight.Contains(plugin);
+    }
 
     public static async Task<bool> Install(ExternalPlugin plugin)
     {
-        if (!InFlight.Add(plugin)) return false;
+        lock (InFlight)
+        {
+            if (!InFlight.Add(plugin)) return false;
+        }
+
+        await InstallGate.WaitAsync();
         try
         {
             var info = ExternalPlugins.Catalog[plugin];
-            Svc.Log.Info($"[ExternalPlugin] Installing/enabling {info.DisplayName} ({info.InternalName}) from {info.RepoUrl}");
+            Svc.Log.Info($"[FateFrenzy] Installing/enabling {info.DisplayName} ({info.InternalName}) from {info.RepoUrl}");
 
             var pm = DalamudReflector.GetPluginManager();
             if (pm is null)
             {
-                Svc.Log.Warning("[ExternalPlugin] Could not resolve Dalamud PluginManager.");
+                Svc.Log.Warning("[FateFrenzy] Could not resolve Dalamud PluginManager.");
                 return false;
             }
 
-            // 1. If already installed in Dalamud (just disabled/unloaded), enable & load it directly!
+            // 1. Already installed in Dalamud (just disabled/unloaded) -> enable & load directly!
             var existing = FindLocalPlugin(pm, info);
             if (existing is not null)
             {
-                Svc.Log.Info($"[ExternalPlugin] {info.DisplayName} is already installed; loading/enabling...");
-                return await EnsureLoadedAsync(existing, info.DisplayName);
+                Svc.Log.Info($"[FateFrenzy] {info.DisplayName} is already installed; enabling/loading...");
+                var okExisting = await EnsureLoadedAsync(existing, info.DisplayName);
+                if (okExisting)
+                    Svc.Chat.Print($"[FateFrenzy] Enabled {info.DisplayName}!");
+                return okExisting;
             }
 
-            // 2. Ensure custom repository is registered and plugin masters are refreshed
-            if (!DalamudReflector.HasRepo(info.RepoUrl))
-                DalamudReflector.AddRepo(info.RepoUrl, true);
-            DalamudReflector.ReloadPluginMasters();
-
-            // 3. Fetch remote manifest for the plugin (matching InternalName or any alias)
-            var masterPlugins = await DalamudReflector.GetPluginMaster(info.RepoUrl);
-            if (masterPlugins is null || masterPlugins.Count == 0)
+            // 2. Ensure custom repository exists AND is enabled, save config, and AWAIT repo reload!
+            var repoChanged = EnsureRepoAddedAndEnabled(info.RepoUrl);
+            if (repoChanged)
             {
-                Svc.Log.Warning($"[ExternalPlugin] Could not fetch plugin master from {info.RepoUrl}");
-                return false;
+                DalamudReflector.SaveDalamudConfig();
+                await ReloadReposAsync(pm);
+            }
+            else
+            {
+                await WaitForReposAsync(pm);
             }
 
-            var manifest = masterPlugins.FirstOrDefault(x =>
+            // 3. Look up RemotePluginManifest directly from PluginManager.AvailablePlugins
+            var manifest = FindAvailableManifest(pm, info);
+            if (manifest is null)
             {
-                var name = x.GetFoP("InternalName") as string;
-                if (string.IsNullOrEmpty(name)) return false;
-                if (name.Equals(info.InternalName, StringComparison.OrdinalIgnoreCase)) return true;
-                return info.Aliases is not null && info.Aliases.Any(a => name.Equals(a, StringComparison.OrdinalIgnoreCase));
-            });
+                // Force a full repo refresh once in case master cache was stale
+                await ReloadReposAsync(pm);
+                manifest = FindAvailableManifest(pm, info);
+            }
 
             if (manifest is null)
             {
-                Svc.Log.Warning($"[ExternalPlugin] Plugin '{info.InternalName}' not found in {info.RepoUrl}");
+                // Fallback to ECommons GetPluginMaster if AvailablePlugins didn't contain it
+                var masterPlugins = await DalamudReflector.GetPluginMaster(info.RepoUrl);
+                manifest = masterPlugins?.FirstOrDefault(m => MatchesManifest(m, info));
+            }
+
+            if (manifest is null)
+            {
+                Svc.Log.Warning($"[FateFrenzy] Could not find '{info.InternalName}' in Dalamud repositories ({info.RepoUrl}).");
+                Svc.Chat.PrintError($"[FateFrenzy] Could not find {info.DisplayName} in repo {info.RepoUrl}.");
                 return false;
             }
 
-            // 4. Dynamically invoke PluginManager.InstallPluginAsync matching Dalamud's exact parameter list (API 14/15+)
+            // 4. Invoke PluginManager.InstallPluginAsync(RemotePluginManifest, bool useTesting, PluginLoadReason)
             var installMethod = pm.GetType()
                 .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
                 .Where(m => m.Name == "InstallPluginAsync")
-                .OrderByDescending(m => m.GetParameters().Length)
+                .OrderBy(m => m.GetParameters().Length)
                 .FirstOrDefault(m =>
                 {
                     var ps = m.GetParameters();
@@ -79,7 +107,7 @@ public static class PluginInstaller
 
             if (installMethod is null)
             {
-                Svc.Log.Warning("[ExternalPlugin] Could not find compatible InstallPluginAsync overload on PluginManager.");
+                Svc.Log.Warning("[FateFrenzy] Could not find compatible InstallPluginAsync overload on PluginManager.");
                 return false;
             }
 
@@ -89,31 +117,22 @@ public static class PluginInstaller
             {
                 var p = parameters[i];
                 if (i == 0)
-                {
                     args[i] = manifest;
-                }
                 else if (p.ParameterType == typeof(bool))
-                {
                     args[i] = false; // useTesting = false
-                }
                 else if (p.ParameterType == typeof(PluginLoadReason))
-                {
                     args[i] = PluginLoadReason.Installer;
-                }
+                else if (p.ParameterType == typeof(CancellationToken))
+                    args[i] = CancellationToken.None;
                 else if (p.HasDefaultValue)
-                {
                     args[i] = p.DefaultValue;
-                }
                 else
-                {
                     args[i] = p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null;
-                }
             }
 
-            var taskObj = installMethod.Invoke(pm, args) as Task;
-            if (taskObj is null)
+            if (installMethod.Invoke(pm, args) is not Task taskObj)
             {
-                Svc.Log.Warning("[ExternalPlugin] InstallPluginAsync did not return a Task.");
+                Svc.Log.Warning("[FateFrenzy] InstallPluginAsync did not return a Task.");
                 return false;
             }
 
@@ -122,25 +141,156 @@ public static class PluginInstaller
             var localPlugin = taskObj.GetFoP("Result") ?? FindLocalPlugin(pm, info);
             if (localPlugin is null)
             {
-                Svc.Log.Warning($"[ExternalPlugin] {info.DisplayName} install finished but LocalPlugin was null.");
+                Svc.Log.Warning($"[FateFrenzy] {info.DisplayName} install finished but LocalPlugin was null.");
                 return false;
             }
 
             var loaded = await EnsureLoadedAsync(localPlugin, info.DisplayName);
-            Svc.Log.Info(loaded
-                ? $"[ExternalPlugin] {info.DisplayName} installed and enabled!"
-                : $"[ExternalPlugin] {info.DisplayName} installed, but could not verify loaded state.");
+            if (loaded)
+            {
+                Svc.Log.Info($"[FateFrenzy] {info.DisplayName} installed and enabled!");
+                Svc.Chat.Print($"[FateFrenzy] Installed and enabled {info.DisplayName}!");
+            }
+            else
+            {
+                Svc.Log.Warning($"[FateFrenzy] {info.DisplayName} installed, but could not verify loaded state.");
+            }
             return loaded;
         }
         catch (Exception ex)
         {
-            Svc.Log.Warning(ex, "[ExternalPlugin] install threw");
+            Svc.Log.Warning(ex, "[FateFrenzy] PluginInstaller.Install threw");
             return false;
         }
         finally
         {
-            InFlight.Remove(plugin);
+            InstallGate.Release();
+            lock (InFlight) InFlight.Remove(plugin);
         }
+    }
+
+    private static bool EnsureRepoAddedAndEnabled(string repoUrl)
+    {
+        try
+        {
+            var conf = DalamudReflector.GetService("Dalamud.Configuration.Internal.DalamudConfiguration");
+            if (conf?.GetFoP("ThirdRepoList") is not IList repoList)
+            {
+                if (!DalamudReflector.HasRepo(repoUrl))
+                {
+                    DalamudReflector.AddRepo(repoUrl, true);
+                    return true;
+                }
+                return false;
+            }
+
+            foreach (var r in repoList)
+            {
+                if (r is null) continue;
+                var url = (r.GetFoP("Url") as string)?.Trim();
+                if (string.Equals(url, repoUrl.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    if (r.GetFoP("IsEnabled") is false)
+                    {
+                        r.SetFoP("IsEnabled", true);
+                        Svc.Log.Info($"[FateFrenzy] Re-enabled existing custom repo: {repoUrl}");
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            var repoType = Svc.PluginInterface.GetType().Assembly.GetType("Dalamud.Configuration.ThirdPartyRepoSettings");
+            if (repoType is not null)
+            {
+                var entry = Activator.CreateInstance(repoType);
+                if (entry is not null)
+                {
+                    entry.SetFoP("Url", repoUrl);
+                    entry.SetFoP("IsEnabled", true);
+                    repoList.Add(entry);
+                    Svc.Log.Info($"[FateFrenzy] Added custom repo: {repoUrl}");
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Warning(ex, $"[FateFrenzy] EnsureRepoAddedAndEnabled failed for {repoUrl}");
+        }
+        return false;
+    }
+
+    private static async Task ReloadReposAsync(object pm)
+    {
+        try
+        {
+            var setMethod = pm.GetType().GetMethod("SetPluginReposFromConfigAsync", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (setMethod is not null)
+            {
+                var ps = setMethod.GetParameters();
+                var args = ps.Length == 1 && ps[0].ParameterType == typeof(bool) ? new object[] { true } : Array.Empty<object>();
+                if (setMethod.Invoke(pm, args) is Task t)
+                    await t;
+            }
+            await WaitForReposAsync(pm);
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Warning(ex, "[FateFrenzy] ReloadReposAsync failed");
+        }
+    }
+
+    private static async Task WaitForReposAsync(object pm)
+    {
+        try
+        {
+            var waitMethod = pm.GetType().GetMethod("WaitForReposAsync", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (waitMethod is not null && waitMethod.GetParameters().Length == 0 && waitMethod.Invoke(pm, null) is Task t)
+                await t;
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Debug(ex, "[FateFrenzy] WaitForReposAsync failed");
+        }
+    }
+
+    private static object? FindAvailableManifest(object pm, ExternalPluginInfo info)
+    {
+        try
+        {
+            if (pm.GetFoP("AvailablePlugins") is not IEnumerable available) return null;
+            object? fallbackMatch = null;
+
+            foreach (var item in available)
+            {
+                if (item is null || !MatchesManifest(item, info)) continue;
+
+                // Prefer exact match from the catalog's configured RepoUrl if present
+                var repoUrl = (item.GetFoP("EffectiveRepoUrl") as string)
+                           ?? (item.GetFoP("RepoUrl") as string)
+                           ?? string.Empty;
+                if (repoUrl.Equals(info.RepoUrl, StringComparison.OrdinalIgnoreCase))
+                    return item;
+
+                fallbackMatch ??= item;
+            }
+
+            return fallbackMatch;
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Debug(ex, "[FateFrenzy] FindAvailableManifest failed");
+            return null;
+        }
+    }
+
+    private static bool MatchesManifest(object manifest, ExternalPluginInfo info)
+    {
+        var name = manifest.GetFoP("InternalName") as string;
+        if (string.IsNullOrEmpty(name)) return false;
+        if (name.Equals(info.InternalName, StringComparison.OrdinalIgnoreCase)) return true;
+        return info.Aliases is not null && info.Aliases.Any(a => name.Equals(a, StringComparison.OrdinalIgnoreCase));
     }
 
     private static object? FindLocalPlugin(object pm, ExternalPluginInfo info)
@@ -151,18 +301,13 @@ public static class PluginInstaller
             foreach (var item in list)
             {
                 if (item is null) continue;
-                var name = item.GetFoP("InternalName") as string;
-                if (string.IsNullOrEmpty(name)) continue;
-                if (name.Equals(info.InternalName, StringComparison.OrdinalIgnoreCase)
-                    || (info.Aliases is not null && info.Aliases.Any(a => name.Equals(a, StringComparison.OrdinalIgnoreCase))))
-                {
+                if (MatchesManifest(item, info))
                     return item;
-                }
             }
         }
         catch (Exception ex)
         {
-            Svc.Log.Debug(ex, "[ExternalPlugin] FindLocalPlugin failed");
+            Svc.Log.Debug(ex, "[FateFrenzy] FindLocalPlugin failed");
         }
         return null;
     }
@@ -176,7 +321,7 @@ public static class PluginInstaller
             var loadMethod = localPlugin.GetType()
                 .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
                 .Where(m => m.Name == "LoadAsync")
-                .OrderBy(m => m.GetParameters().Length)
+                .OrderByDescending(m => m.GetParameters().Length)
                 .FirstOrDefault();
 
             if (loadMethod is not null)
@@ -189,7 +334,9 @@ public static class PluginInstaller
                     if (p.ParameterType == typeof(PluginLoadReason))
                         args[i] = PluginLoadReason.Installer;
                     else if (p.ParameterType == typeof(bool))
-                        args[i] = true;
+                        args[i] = false; // inSafeMode = false! (true previously blocked loading!)
+                    else if (p.ParameterType == typeof(CancellationToken))
+                        args[i] = CancellationToken.None;
                     else if (p.HasDefaultValue)
                         args[i] = p.DefaultValue;
                     else
@@ -204,7 +351,7 @@ public static class PluginInstaller
         }
         catch (Exception ex)
         {
-            Svc.Log.Warning(ex, $"[ExternalPlugin] EnsureLoadedAsync failed for {displayName}");
+            Svc.Log.Warning(ex, $"[FateFrenzy] EnsureLoadedAsync failed for {displayName}");
             return localPlugin.GetFoP("IsLoaded") is true;
         }
     }

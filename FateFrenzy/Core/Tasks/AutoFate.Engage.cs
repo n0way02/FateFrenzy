@@ -32,8 +32,78 @@ public sealed partial class AutoFate
         await EnsureConsumables();
         if (CancelToken.IsCancellationRequested) return ExitReason.Quit;
 
-        var fate = FateScanner.PickNext(Plugin.Cfg, player.Position, sessionStuckFateIds, returnToFateId);
-        if (fate is null) return ExitReason.Continue;
+        PublicEvent? fate = null;
+        var together = Plugin.Instance.Together;
+        if (together.ShouldFollowLeader)
+        {
+            var leaderSnap = together.Leader;
+            if (leaderSnap is null || leaderSnap.InMaintenance)
+            {
+                Status = "Waiting for Leader...";
+                await DelayMs(800);
+                return ExitReason.Continue;
+            }
+
+            if (leaderSnap.TerritoryId != Svc.ClientState.TerritoryType)
+                return ExitReason.Continue; // let FollowLeaderSync handle zone travel
+
+            if (leaderSnap.FateId == 0)
+            {
+                Status = $"Waiting for {leaderSnap.PlayerName} to pick a FATE...";
+                together.CurrentTargetFateId = 0;
+                together.CurrentTargetFateName = "";
+                await DelayMs(600);
+                return ExitReason.Continue;
+            }
+
+            var leaderFate = PublicEvent.GetFateById(leaderSnap.FateId);
+            if (leaderFate is null)
+            {
+                Status = $"Waiting for Leader's FATE ({leaderSnap.FateName})...";
+                await DelayMs(600);
+                return ExitReason.Continue;
+            }
+
+            fate = leaderFate;
+            Diag($"FATE Together: strictly following Leader's FATE {fate.Id} ({fate.Name}).");
+        }
+        else
+        {
+            fate = FateScanner.PickNext(Plugin.Cfg, player.Position, sessionStuckFateIds, returnToFateId);
+        }
+
+        if (fate is null)
+        {
+            together.CurrentTargetFateId = 0;
+            together.CurrentTargetFateName = "";
+            return ExitReason.Continue;
+        }
+
+        together.CurrentTargetFateId = fate.Id;
+        together.CurrentTargetFateName = fate.Name;
+        together.CurrentTargetFatePos = fate.Position;
+
+        // Synchronized FATE Departure: when Leader picks a FATE with followers on the same zone,
+        // broadcast a 2.5s scheduled departure so the whole group flies out together at the same time!
+        if (together.IsConnected && together.IsLeader && together.HasActiveFollowersOnZone(Svc.ClientState.TerritoryType))
+        {
+            var departAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2500;
+            together.ScheduledStartAtMs = departAt;
+            together.TriggerSyncNow();
+            Status = $"Syncing departure to {fate.Name}...";
+            while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < departAt && !CancelToken.IsCancellationRequested)
+                await DelayMs(100);
+        }
+        else if (together.ShouldFollowLeader && together.Leader is { ScheduledStartAtMs: > 0 } schedLeader
+                 && schedLeader.FateId == fate.Id)
+        {
+            var waitMs = schedLeader.ScheduledStartAtMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (waitMs > 0 && waitMs <= 5000)
+            {
+                Status = $"Syncing departure with {schedLeader.PlayerName}...";
+                await DelayMs((int)waitMs);
+            }
+        }
 
         // Snapshot id/name while the handle is fresh: a LeftZone move ends in another territory where the
         // clib PublicEvent getters would NRE on the now-despawned handle, and the blacklist below must land.
@@ -350,11 +420,31 @@ public sealed partial class AutoFate
         if (Svc.Objects.LocalPlayer is not { } player) return false;
         if (player.IsCasting) return false;
 
-        // If in combat, BMRAI/RSR is actively fighting — the player oscillating in/out of the
-        // target circle is normal melee behaviour, not a stuck. Skip the watchdog entirely
-        // to avoid spurious repositions that waste movement and consume the reposition budget.
+        // If in combat, BMRAI/RSR is normally handling movement — EXCEPT when a Forlorn spawns
+        // (Forlorn never runs to you!) or when a melee/tank is stuck throwing ranged filler from
+        // afar (e.g. VBM AI off). In those cases, walk into melee range without consuming the
+        // out-of-combat abandon budget.
         if (Svc.Condition[ConditionFlag.InCombat])
         {
+            if (reach.Meters <= EngageMeleeReachMeters
+                && Svc.Targets.Target is IBattleNpc combatTarget
+                && IsValidFateTarget(combatTarget, fateId, fate.Position, fate.Radius))
+            {
+                var edgeDist = MathF.Max(0f, Vector3.Distance(player.Position, combatTarget.Position) - combatTarget.HitboxRadius);
+                var chaseThreshold = IsForlorn(combatTarget) ? 3.5f : 6.5f;
+                if (edgeDist > chaseThreshold)
+                {
+                    if (IsForlorn(combatTarget) || reach.Stalled(edgeDist))
+                    {
+                        await RepositionToFateMob(fateId, fate.Name, combatTarget.Position, edgeDist, reach,
+                            movingToCenter: false, allowWhileInCombat: true, trackedTargetAddress: combatTarget.Address);
+                        reach.Restart();
+                        Status = $"Engaging {fate.Name}";
+                    }
+                    return false;
+                }
+            }
+
             reach.Restart();
             return false;
         }
@@ -417,13 +507,25 @@ public sealed partial class AutoFate
         return false;
     }
 
-    private async Task RepositionToFateMob(uint fateId, string fateName, Vector3 mobPos, float mobDistance, EngageReachTracker reach, bool movingToCenter = false)
+    private async Task RepositionToFateMob(
+        uint fateId,
+        string fateName,
+        Vector3 mobPos,
+        float mobDistance,
+        EngageReachTracker reach,
+        bool movingToCenter = false,
+        bool allowWhileInCombat = false,
+        nint trackedTargetAddress = 0)
     {
-        reach.CountReposition();
+        if (!allowWhileInCombat)
+            reach.CountReposition();
+
         Status = movingToCenter ? $"Moving to center of {fateName}" : $"Closing on {fateName}";
-        Diag(movingToCenter
-            ? $"No mobs in range on FATE {fateId} ({fateName}) while {mobDistance:F0}m from center; moving inward to center (attempt {reach.Repositions}/{MaxEngageRepositions})"
-            : $"Engagement stalled on FATE {fateId} ({fateName}): nearest target {mobDistance:F0}m away (reach {reach.Meters:F0}m) with no approach in {EngageReachStallMs / 1000.0:F1}s; re-pathing with vnav (attempt {reach.Repositions}/{MaxEngageRepositions})");
+        Diag(allowWhileInCombat
+            ? $"Melee target is {mobDistance:F1}m away while in combat on FATE {fateId} ({fateName}); closing into melee range."
+            : movingToCenter
+                ? $"No mobs in range on FATE {fateId} ({fateName}) while {mobDistance:F0}m from center; moving inward to center (attempt {reach.Repositions}/{MaxEngageRepositions})"
+                : $"Engagement stalled on FATE {fateId} ({fateName}): nearest target {mobDistance:F0}m away (reach {reach.Meters:F0}m) with no approach in {EngageReachStallMs / 1000.0:F1}s; re-pathing with vnav (attempt {reach.Repositions}/{MaxEngageRepositions})");
 
         var dest = mobPos.OnMesh();
         var tolerance = movingToCenter
@@ -439,12 +541,18 @@ public sealed partial class AutoFate
             var activeFate = PublicEvent.GetFateById(fateId);
             if (activeFate is not { State: FateState.Running }) return true;
             if (Svc.Objects.LocalPlayer is not { } moving) return true;
-            if (Svc.Condition[ConditionFlag.InCombat]) return true;
+            if (!allowWhileInCombat && Svc.Condition[ConditionFlag.InCombat]) return true;
 
             if (Svc.Targets.Target is IBattleNpc targetNpc && IsValidFateTarget(targetNpc, fateId, activeFate.Position, activeFate.Radius))
             {
-                return Vector3.Distance(moving.Position, targetNpc.Position) <= reachMeters;
+                if (trackedTargetAddress != 0 && targetNpc.Address != trackedTargetAddress)
+                    return true;
+                var edgeDist = MathF.Max(0f, Vector3.Distance(moving.Position, targetNpc.Position) - targetNpc.HitboxRadius);
+                return edgeDist <= reachMeters + 0.5f;
             }
+
+            if (allowWhileInCombat)
+                return true;
 
             if (FateMobScanner.TryFindNearestMob(fateId, moving.Position, out var liveMob, out _, out var live)
                 && live <= reachMeters)
@@ -463,6 +571,13 @@ public sealed partial class AutoFate
 
         if (op.Fault is { } fault)
             Diag($"Reposition for FATE {fateId} faulted: {fault.Message}");
+    }
+
+    private static bool IsForlorn(IBattleNpc npc)
+    {
+        var name = npc.Name.ToString();
+        return name.Equals("Forlorn Maiden", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("The Forlorn", StringComparison.OrdinalIgnoreCase);
     }
 
     private static unsafe bool IsValidFateTarget(IBattleNpc targetNpc, uint fateId, Vector3 fatePos, float fateRadius)

@@ -15,6 +15,9 @@ internal static class ZonePicker
 
     public static void Draw(Configuration cfg, AutoFateController controller)
     {
+        SharedFateTracker.EnsureRefreshed();
+
+        ImGui.BeginGroup();
         QueueStrip.Draw(cfg, controller);
         ImGui.Spacing();
         Divider();
@@ -57,6 +60,8 @@ internal static class ZonePicker
 
         var activeZones = ZoneRegistry.ByExpansion(activeExpansion).ToArray();
         DrawExpansionContent(activeExpansion, activeZones, cfg, controller);
+        ImGui.EndGroup();
+        Tutorial.RegisterTarget("zone_picker");
     }
 
     private static void DrawExpansionContent(ExpansionKind exp, ZoneInfo[] zones, Configuration cfg, AutoFateController controller)
@@ -152,6 +157,18 @@ internal static class ZonePicker
                 ImGui.TextUnformatted($"#{queuePos}");
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip($"Position {queuePos} in the grind order.");
+        }
+
+        if (SharedFateTracker.IsSharedFateZone(zone.TerritoryId)
+            && SharedFateTracker.TryGetProgress(zone.TerritoryId, out var sf)
+            && sf.IsLoaded)
+        {
+            ImGui.SameLine(0, 8f);
+            var badgeCol = sf.IsMaxed ? Styling.AccentMint : Styling.AccentAmberSoft;
+            using (ImRaii.PushColor(ImGuiCol.Text, badgeCol))
+                ImGui.TextUnformatted($"[{sf.ShortBadge}]");
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(sf.TooltipText);
         }
 
         DrawActiveFatePill(zone);

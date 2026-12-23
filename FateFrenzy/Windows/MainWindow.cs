@@ -13,6 +13,8 @@ public sealed class MainWindow : Window, IDisposable
 {
     private readonly Plugin plugin;
 
+    private bool checkedChangelogAutoOpen;
+
     public MainWindow(Plugin plugin) : base("FateFrenzy###FateFrenzyMain")
     {
         this.plugin = plugin;
@@ -54,11 +56,22 @@ public sealed class MainWindow : Window, IDisposable
 
         DependencyBanner.Draw(plugin);
 
-        if (!cfg.CompletedTutorial)
+        // First-time users automatically start the interactive Spotlight Tutorial over the live UI.
+        if (!cfg.CompletedTutorial && !Tutorial.IsActive)
         {
-            Tutorial.Draw(plugin);
+            Tutorial.Start();
         }
-        else if (ctrl.Running)
+        else if (cfg.CompletedTutorial && !checkedChangelogAutoOpen)
+        {
+            checkedChangelogAutoOpen = true;
+            if (cfg.AutoShowChangelogOnUpdate
+                && !string.Equals(cfg.LastSeenChangelogVersion, ChangelogWindow.CurrentVersion, StringComparison.Ordinal))
+            {
+                plugin.ChangelogWindow.IsOpen = true;
+            }
+        }
+
+        if (ctrl.Running && !Tutorial.IsActive)
         {
             RunningPanel.Draw(cfg, ctrl);
         }
@@ -90,13 +103,20 @@ public sealed class MainWindow : Window, IDisposable
     {
         var startList = ZoneSelection.ResolveStartList(cfg);
         var depsOk = ExternalPlugins.AllRequiredInstalled();
-        var canStart = startList.Count > 0 && !ctrl.Running && depsOk;
+        var isFollowMode = cfg.ActiveMode.Id == Core.Modes.FollowLeaderMode.ModeId;
+        var togetherReady = Plugin.Instance.Together.IsConnected;
+
+        var canStart = !ctrl.Running && depsOk && (isFollowMode ? togetherReady : startList.Count > 0);
         var reason = !depsOk ? "install required plugins"
-            : startList.Count == 0 ? "pick at least one zone below"
+            : isFollowMode && !togetherReady ? "join a FATE Together room first"
+            : !isFollowMode && startList.Count == 0 ? "pick at least one zone below"
             : "";
-        var sub = $"{startList.Count} zone{(startList.Count == 1 ? "" : "s")}";
+        var sub = isFollowMode
+            ? $"Following {Plugin.Instance.Together.Leader?.PlayerName ?? "Leader"}"
+            : $"{startList.Count} zone{(startList.Count == 1 ? "" : "s")}";
 
         if (StartButton.Draw(sub, canStart, reason))
             ctrl.RunAll(startList);
+        Tutorial.RegisterTarget("start_button");
     }
 }

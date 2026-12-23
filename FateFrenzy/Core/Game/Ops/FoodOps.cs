@@ -49,14 +49,14 @@ internal static unsafe class FoodOps
         return [.. result.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
-    public static int ItemCount(uint itemId)
+    public static int ItemCount(uint itemId, bool isHq = false)
     {
         var im = InventoryManager.Instance();
-        return im is null ? 0 : im->GetInventoryItemCount(itemId);
+        return im is null ? 0 : im->GetInventoryItemCount(itemId, isHq);
     }
 
     public static bool IsAvailable(ConsumableEntry e)
-        => (e.CanBeHq && ItemCount(e.ItemId + HqItemIdOffset) >= 1) || ItemCount(e.ItemId) >= 1;
+        => (e.CanBeHq && ItemCount(e.ItemId, isHq: true) >= 1) || ItemCount(e.ItemId, isHq: false) >= 1;
 
     public static bool HasStatus(uint statusId, float minSeconds)
     {
@@ -85,9 +85,8 @@ internal static unsafe class FoodOps
         var am = ActionManager.Instance();
         if (am is null) return false;
 
-        var hqId = e.ItemId + HqItemIdOffset;
-        var useId = e.CanBeHq && ItemCount(hqId) >= 1 ? hqId
-                  : ItemCount(e.ItemId) >= 1 ? e.ItemId
+        var useId = e.CanBeHq && ItemCount(e.ItemId, isHq: true) >= 1 ? e.ItemId + HqItemIdOffset
+                  : ItemCount(e.ItemId, isHq: false) >= 1 ? e.ItemId
                   : 0u;
         if (useId == 0) return false;
 

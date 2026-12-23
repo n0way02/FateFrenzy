@@ -12,6 +12,12 @@ public sealed class Configuration : IPluginConfiguration
     public bool AutoShowOnLogin { get; set; } = false;
     public bool RelicModeEnabled { get; set; } = false;
 
+    // Auto-Max Shared FATEs (60/60) mode — user can choose any combination of 1, 2, or all 3 expansions.
+    public bool SharedFateAutoMaxEnabled { get; set; } = false;
+    public bool SharedFateIncludeShB { get; set; } = false;
+    public bool SharedFateIncludeEW { get; set; } = false;
+    public bool SharedFateIncludeDT { get; set; } = true;
+
     public List<uint> SelectedZones { get; set; } = [];
 
     // Legacy enum for migration; ModeId is the source of truth.
@@ -137,6 +143,24 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool CompletedTutorial { get; set; } = false;
     public string TutorialLanguage { get; set; } = "en";
+
+    // PetFrenzy-style Update Notes / Changelog
+    public bool AutoShowChangelogOnUpdate { get; set; } = true;
+    public string LastSeenChangelogVersion { get; set; } = "";
+
+    // Remote Control from Web Tracker (strictly owner-verified characters only)
+    public bool AllowRemoteControl { get; set; } = true;
+
+    // FATE Together (Co-Op Group Rooms, 2-8 players)
+    public bool TogetherEnabled { get; set; } = false;
+    public string TogetherRoomCode { get; set; } = "";
+    public string TogetherMemberToken { get; set; } = "";
+    public bool TogetherRequireApproval { get; set; } = false;
+    public bool TogetherPermanentRoom { get; set; } = true;
+    public bool TogetherPreferLeader { get; set; } = false;
+    public bool TogetherAutoParty { get; set; } = true;
+    public bool TogetherAcceptPartyTeleport { get; set; } = true;
+    public bool TogetherStopWhenLeaderStops { get; set; } = false;
 
     // When false (default), stopping the plugin disables TextAdvance (original behaviour).
     // When true, TextAdvance state is left untouched on stop.

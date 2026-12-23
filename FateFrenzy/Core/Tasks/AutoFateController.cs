@@ -63,7 +63,34 @@ internal sealed partial class AutoFateController
             }
         }
 
+        if (Plugin.Cfg.ActiveMode.Id == Core.Modes.SharedFatesMode.ModeId)
+        {
+            SharedFateTracker.EnsureRefreshed(force: true);
+            var incompleteSf = list.Where(z => !SharedFateTracker.IsSharedFateZone(z.TerritoryId) || !SharedFateTracker.IsZoneComplete(z.TerritoryId)).ToList();
+            if (incompleteSf.Count == 0 && list.Any(z => SharedFateTracker.IsSharedFateZone(z.TerritoryId)))
+            {
+                Diag("Start aborted: all selected Shared FATE zones are already at MAX rank.");
+                ECommons.DalamudServices.Svc.Chat.PrintError("[FateFrenzy] Start aborted: all selected Shared FATE zones are already at MAX rank!");
+                return;
+            }
+            if (incompleteSf.Count > 0)
+            {
+                list = incompleteSf;
+            }
+        }
+
         activeZones = list;
+        if (activeZones.Count == 0 && Plugin.Cfg.ActiveMode.Id == Core.Modes.FollowLeaderMode.ModeId)
+        {
+            // Follow Leader mode does not require picking zones manually; seed with Leader's zone or current/first unlocked zone.
+            var leaderTid = Plugin.Instance.Together.Leader?.TerritoryId ?? 0;
+            var seed = ZoneRegistry.Zones.FirstOrDefault(z => z.TerritoryId == leaderTid)
+                    ?? ZoneRegistry.Zones.FirstOrDefault(z => z.TerritoryId == ECommons.DalamudServices.Svc.ClientState.TerritoryType)
+                    ?? ZoneRegistry.Zones.FirstOrDefault();
+            if (seed is not null)
+                activeZones = [seed];
+        }
+
         if (activeZones.Count == 0)
         {
             Diag("Start aborted: no zones selected (or all selected relic zones are already completed).");

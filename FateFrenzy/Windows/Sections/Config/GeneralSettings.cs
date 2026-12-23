@@ -15,7 +15,7 @@ internal static class GeneralSettings
         DrawMultiZoneGroup(cfg);
         DrawChocoboGroup(cfg);
         DrawRelicGroup(cfg);
-        DrawWebTrackerGroup();
+        DrawWebTrackerGroup(cfg);
     }
 
     private static void DrawWindowGroup(Configuration cfg)
@@ -301,18 +301,24 @@ internal static class GeneralSettings
             SettingsRow.ToggleHeight);
     }
 
-    private static void DrawWebTrackerGroup()
+    private static void DrawWebTrackerGroup(Configuration cfg)
     {
-        using var group = SettingsGroup.Begin("Web Tracker");
+        using var group = SettingsGroup.Begin("Web Tracker & Remote Control");
+
+        SettingsRow.Draw("Allow Remote Control from Web Tracker",
+            "Lets you remotely Start, Stop, Pause, Teleport (/li home, /li inn, etc.), and tweak zones/modes from your verified Web Tracker account. Strictly restricted to characters verified on your own account.",
+            SettingsControls.ToggleWidth,
+            () => SettingsControls.DrawToggle(cfg, () => cfg.AllowRemoteControl, v => cfg.AllowRemoteControl = v, "##gen_remote"),
+            SettingsRow.ToggleHeight);
 
         SettingsRow.Draw("Online FATE Dashboard",
-            "Monitor your FATEs online in real time from any browser: https://fatefrenzytracker.discloud.app/",
+            "Monitor and control your FATEs online in real time from any browser: https://n0wayplugins.discloud.app/tracker",
             SettingsControls.RowComboWidth,
             () =>
             {
                 if (ImGui.Button("Open Tracker Website##gen_webtracker", new System.Numerics.Vector2(SettingsControls.RowComboWidth * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale, 0)))
                 {
-                    UrlActions.OpenInBrowser("https://fatefrenzytracker.discloud.app/");
+                    UrlActions.OpenInBrowser("https://n0wayplugins.discloud.app/tracker");
                 }
             },
             SettingsRow.ToggleHeight);

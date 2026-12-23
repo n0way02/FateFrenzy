@@ -89,6 +89,60 @@ internal static unsafe class ClassSwitcher
         return result;
     }
 
+    public readonly record struct FullGearsetInfo(
+        byte UserIndex,
+        byte JobId,
+        string JobAbbr,
+        int Level,
+        string Name,
+        bool IsCombat,
+        bool IsCurrent);
+
+    public static List<FullGearsetInfo> EnumerateAllGearsets()
+    {
+        var result = new List<FullGearsetInfo>();
+        var mod = RaptureGearsetModule.Instance();
+        if (mod is null) return result;
+
+        var currentIdx = mod->CurrentGearsetIndex;
+        for (var i = 0; i < MaxGearsetCount; i++)
+        {
+            if (!mod->IsValidGearset(i)) continue;
+            var entry = mod->GetGearset(i);
+            if (entry is null) continue;
+            var jobId = entry->ClassJob;
+            var abbr = JobNameForJobId(jobId);
+            var lvl = UnsyncedLevelForJobId(jobId);
+            var name = entry->NameString ?? string.Empty;
+            result.Add(new FullGearsetInfo(
+                (byte)(i + 1),
+                jobId,
+                abbr,
+                lvl,
+                name,
+                IsCombatJob(jobId),
+                i == currentIdx));
+        }
+        return result;
+    }
+
+    public static bool TryEquipUserIndex(byte userIndex)
+    {
+        if (!IsValidUserIndex(userIndex)) return false;
+        var apiIndex = userIndex - 1;
+        var mod = RaptureGearsetModule.Instance();
+        if (mod is null) return false;
+        if (mod->CurrentGearsetIndex == apiIndex) return true;
+
+        var result = mod->EquipGearset(apiIndex, 0);
+        if (result != 0)
+        {
+            Svc.Log.Warning($"[FateFrenzy] EquipGearset({apiIndex}) returned {result}");
+            return false;
+        }
+        return true;
+    }
+
     public static int FindActiveEntryIndex(IReadOnlyList<ClassQueueEntry> queue)
     {
         for (var i = 0; i < queue.Count; i++)

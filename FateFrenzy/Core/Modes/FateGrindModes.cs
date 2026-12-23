@@ -8,6 +8,8 @@ public static class FateGrindModes
         new MaxGemstonesMode(),
         new RunCountMode(),
         new TimeBoxedMode(),
+        new SharedFatesMode(),
+        new FollowLeaderMode(),
         new EndlessMode(),
     ];
 

@@ -39,12 +39,17 @@ public sealed class Plugin : IDalamudPlugin
     private readonly DutyWatcher dutyWatcher;
     private readonly DiscordChatWatcher discordChatWatcher;
     private readonly AutoLoginWatcher autoLoginWatcher;
+    private readonly FateFrenzy.Core.External.RemoteControlService remoteControlService;
+    internal FateFrenzy.Core.Together.FateTogetherService Together { get; }
 
     private readonly MainWindow mainWindow;
     private readonly ConfigWindow configWindow;
     private readonly AboutWindow aboutWindow;
     private readonly DependenciesWindow dependenciesWindow;
     private readonly RunHistoryWindow runHistoryWindow;
+    internal MainWindow MainWindow => mainWindow;
+    internal ConfigWindow ConfigWindow => configWindow;
+    internal ChangelogWindow ChangelogWindow { get; }
     internal LiveFateWindow LiveFateWindow { get; }
 
     private readonly EventHandler<UnobservedTaskExceptionEventArgs> unobservedTaskHandler;
@@ -70,12 +75,15 @@ public sealed class Plugin : IDalamudPlugin
         dutyWatcher = new DutyWatcher();
         discordChatWatcher = new DiscordChatWatcher();
         autoLoginWatcher = new AutoLoginWatcher();
+        remoteControlService = new FateFrenzy.Core.External.RemoteControlService();
+        Together = new FateFrenzy.Core.Together.FateTogetherService();
 
         mainWindow = new MainWindow(this);
         configWindow = new ConfigWindow(this);
         aboutWindow = new AboutWindow();
         dependenciesWindow = new DependenciesWindow();
         runHistoryWindow = new RunHistoryWindow();
+        ChangelogWindow = new ChangelogWindow();
         LiveFateWindow = new LiveFateWindow(this) { IsOpen = Configuration.ShowLivePopout };
 
         WindowSystem.AddWindow(mainWindow);
@@ -83,6 +91,7 @@ public sealed class Plugin : IDalamudPlugin
         WindowSystem.AddWindow(aboutWindow);
         WindowSystem.AddWindow(dependenciesWindow);
         WindowSystem.AddWindow(runHistoryWindow);
+        WindowSystem.AddWindow(ChangelogWindow);
         WindowSystem.AddWindow(LiveFateWindow);
 
         CommandManager.AddHandler(AfgConstants.PrimaryCommand, new CommandInfo(OnCommand)
@@ -94,7 +103,7 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "Alias for /fatefrenzy."
         });
 
-        PluginInterface.UiBuilder.Draw += WindowSystem.Draw;
+        PluginInterface.UiBuilder.Draw += OnDrawUi;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleConfigUi;
         PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
 
@@ -123,7 +132,7 @@ public sealed class Plugin : IDalamudPlugin
 
         Svc.Framework.Update -= OnFrameworkUpdate;
 
-        PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
+        PluginInterface.UiBuilder.Draw -= OnDrawUi;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleConfigUi;
         PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
 
@@ -133,6 +142,7 @@ public sealed class Plugin : IDalamudPlugin
         aboutWindow.Dispose();
         dependenciesWindow.Dispose();
         runHistoryWindow.Dispose();
+        ChangelogWindow.Dispose();
         LiveFateWindow.Dispose();
 
         CommandManager.RemoveHandler(AfgConstants.PrimaryCommand);
@@ -143,6 +153,8 @@ public sealed class Plugin : IDalamudPlugin
         dutyWatcher.Dispose();
         discordChatWatcher.Dispose();
         autoLoginWatcher.Dispose();
+        remoteControlService.Dispose();
+        Together.Dispose();
 
         CLibMain.Dispose();
         ECommonsMain.Dispose();
@@ -159,6 +171,13 @@ public sealed class Plugin : IDalamudPlugin
             ToggleDependenciesUi();
         else if (trimmed.Equals("stats", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("history", StringComparison.OrdinalIgnoreCase))
             ToggleHistoryUi();
+        else if (trimmed.Equals("changelog", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("notes", StringComparison.OrdinalIgnoreCase))
+            ToggleChangelogUi();
+        else if (trimmed.Equals("tutorial", StringComparison.OrdinalIgnoreCase))
+        {
+            mainWindow.IsOpen = true;
+            Tutorial.Start();
+        }
         else if (trimmed.Equals("pause", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("resume", StringComparison.OrdinalIgnoreCase))
             Controller.TogglePause();
         else if (trimmed.Equals("target", StringComparison.OrdinalIgnoreCase))
@@ -196,6 +215,14 @@ public sealed class Plugin : IDalamudPlugin
     public void ToggleAboutUi() => aboutWindow.Toggle();
     public void ToggleDependenciesUi() => dependenciesWindow.Toggle();
     public void ToggleHistoryUi() => runHistoryWindow.Toggle();
+    public void ToggleChangelogUi() => ChangelogWindow.Toggle();
+
+    private void OnDrawUi()
+    {
+        Tutorial.BeginFrame();
+        WindowSystem.Draw();
+        Tutorial.Draw(this);
+    }
 
     private void OnFrameworkUpdate(IFramework framework)
     {
@@ -203,6 +230,7 @@ public sealed class Plugin : IDalamudPlugin
 
         if (!isLoggedIn)
         {
+            SharedFateTracker.ClearCache();
             if (Controller.SessionSnapshot is not null)
             {
                 Log.Warning("[FateFrenzy] Player logged out while session was active! Aborting tasks.");

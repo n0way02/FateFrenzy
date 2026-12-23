@@ -1,3 +1,4 @@
+using System;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Plugin.Services;
@@ -12,20 +13,35 @@ using Lumina.Excel.Sheets;
 
 namespace FateFrenzy.Core.Game.Watchers;
 
-// Auto-declines incoming player party invites while a grind run is active. An invite shows as a stock
-// SelectYesno dialog, so we hook its PostSetup and gate on AgentPartyInvite being active — that agent is
-// only live for a genuine incoming invite, which keeps us off Party-Finder self-joins and our own
-// shop/repair yes/no prompts. The decline itself is deferred to a later frame to fake a human reaction
-// time, and re-validated against the agent right before clicking in case the invite already cleared.
+// Auto-declines incoming player party invites while a grind run is active.
+// Detects invites directly from InfoProxyPartyInvite (so it works even if the user never clicked
+// the notification icon to open SelectYesno!), declines natively via InfoProxyInvitedList.RespondToInvitation,
+// and also handles the 2-step SelectYesno confirmation ("Join party?" -> No, then "Decline invitation?" -> Yes)
+// if a dialog is already open or needs UI confirmation.
 internal sealed unsafe class PartyInviteWatcher : IDisposable
 {
     private const string SelectYesnoAddon = AfgConstants.AddonNames.SelectYesno;
 
     private static readonly Random rng = new();
 
-    private bool pending;
-    private long declineAtTick;
-    private uint confirmAddonId;
+    private enum DeclineStage
+    {
+        Idle,
+        WaitingDelay,
+        VerifyingNativeDecline,
+        WaitingConfirmDialog,
+        WaitingConfirmClick,
+    }
+
+    private DeclineStage stage = DeclineStage.Idle;
+    private uint trackedInviteTime;
+    private uint lastNotifiedInviteTime;
+    private long lastPartnerAcceptAttemptTick;
+    private long nextActionTick;
+    private long stageTimeoutTick;
+    private uint firstDialogAddonId;
+    private uint confirmDialogAddonId;
+    private bool replySentForCurrentInvite;
     private string inviterName = "";
     private string inviterWorld = "";
 
@@ -41,93 +57,324 @@ internal sealed unsafe class PartyInviteWatcher : IDisposable
         Svc.AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, SelectYesnoAddon, OnSelectYesnoSetup);
     }
 
+    private void ResetState()
+    {
+        stage = DeclineStage.Idle;
+        trackedInviteTime = 0;
+        nextActionTick = 0;
+        stageTimeoutTick = 0;
+        firstDialogAddonId = 0;
+        confirmDialogAddonId = 0;
+        replySentForCurrentInvite = false;
+    }
+
     private void OnSelectYesnoSetup(AddonEvent type, AddonArgs args)
     {
-        if (pending) return;
-
-        var cfg = Plugin.Cfg;
-        if (!Plugin.Instance.Controller.Running || Plugin.Instance.Controller.Paused) return;
-        var wantDecline = cfg.DeclinePartyInvites;
-        var wantNotify = cfg.DiscordNotificationsEnabled && cfg.DiscordNotifyOnPartyInvite;
-        if (!wantDecline && !wantNotify) return;
-
-        var agent = AgentPartyInvite.Instance();
-        if (agent is null) return;
-
-        // An incoming invite spawns this SelectYesno as the agent's confirm dialog and records its addon id
-        // in ConfirmAddonId. Matching that against the addon that just opened pins us to a genuine invite
-        // without touching our own shop/repair yes/no prompts. We do NOT gate on IsAgentActive(): the agent
-        // doesn't reliably report active for an incoming invite, which silently broke auto-decline.
         var addon = (AtkUnitBase*)args.Addon.Address;
         if (addon is null) return;
-        if (agent->ConfirmAddonId == 0 || agent->ConfirmAddonId != addon->Id)
+
+        // If we clicked "No" on the first party invite SelectYesno, FFXIV opens a SECOND SelectYesno
+        // asking to confirm declining the invitation ("Decline the party invitation? [Yes] [No]").
+        if (stage == DeclineStage.WaitingConfirmDialog && addon->Id != firstDialogAddonId)
         {
-            Svc.Log.Debug($"[FateFrenzy] SelectYesno opened (id={addon->Id}) but not a party invite (ConfirmAddonId={agent->ConfirmAddonId}); ignoring.");
-            return;
-        }
-
-        CaptureInviter();
-
-        if (wantNotify)
-        {
-            FateFrenzy.Core.External.DiscordWebhookService.SendPartyInviteAlert(inviterName, inviterWorld);
-        }
-
-        if (wantDecline)
-        {
-            var lo = Math.Max(0, cfg.DeclineInviteDelayMinSec);
-            var hi = Math.Max(lo, cfg.DeclineInviteDelayMaxSec);
-            var delayMs = (lo == hi ? lo : rng.Next(lo, hi + 1)) * 1000;
-
-            pending = true;
-            confirmAddonId = addon->Id;
-            declineAtTick = Environment.TickCount64 + delayMs;
-            Svc.Log.Info($"[FateFrenzy] Party invite from {DisplayName()} detected; declining in ~{delayMs / 1000}s.");
+            var agent = AgentPartyInvite.Instance();
+            var isAgentConfirm = agent is not null && agent->ConfirmAddonId == addon->Id;
+            if (isAgentConfirm || LooksLikeDeclineConfirmDialog(addon))
+            {
+                confirmDialogAddonId = addon->Id;
+                nextActionTick = Environment.TickCount64 + rng.Next(280, 580);
+                stage = DeclineStage.WaitingConfirmClick;
+                Svc.Log.Debug($"[FateFrenzy] Party invite: captured 2nd confirmation SelectYesno (id={addon->Id}).");
+            }
         }
     }
 
     private void OnUpdate(IFramework _)
     {
-        if (!pending) return;
-
-        var agent = AgentPartyInvite.Instance();
-        if (agent is null || agent->ConfirmAddonId != confirmAddonId)
+        if (!Svc.ClientState.IsLoggedIn)
         {
-            // Invite expired or was handled (manually/elsewhere) before our delay elapsed: the agent
-            // no longer points at the confirm dialog we captured.
-            pending = false;
+            ResetState();
+            lastNotifiedInviteTime = 0;
             return;
         }
 
-        if (Environment.TickCount64 < declineAtTick) return;
+        var cfg = Plugin.Cfg;
+        var running = Plugin.Instance.Controller.Running && !Plugin.Instance.Controller.Paused;
+        var wantDecline = running && cfg.DeclinePartyInvites;
+        var wantNotify = running && cfg.DiscordNotificationsEnabled && cfg.DiscordNotifyOnPartyInvite;
+        var wantTogetherAccept = cfg.TogetherEnabled && cfg.TogetherAutoParty && Plugin.Instance.Together.IsConnected;
 
-        pending = false;
-        Decline();
+        var proxy = InfoProxyPartyInvite.Instance();
+        var currentInviteTime = proxy is not null ? proxy->InviteTime : 0u;
+
+        // If no incoming invite is active anymore, clear everything cleanly.
+        if (currentInviteTime == 0)
+        {
+            if (stage != DeclineStage.Idle)
+            {
+                // Invite just cleared while we were declining -> send optional reply if not sent yet.
+                if (wantDecline && cfg.DeclineInviteReply && !replySentForCurrentInvite
+                    && (stage == DeclineStage.VerifyingNativeDecline || stage == DeclineStage.WaitingConfirmDialog || stage == DeclineStage.WaitingConfirmClick))
+                {
+                    replySentForCurrentInvite = true;
+                    SendReply();
+                }
+                ResetState();
+            }
+            lastNotifiedInviteTime = 0;
+            return;
+        }
+
+        if (!wantDecline && !wantNotify && !wantTogetherAccept)
+        {
+            if (stage != DeclineStage.Idle) ResetState();
+            return;
+        }
+
+        var now = Environment.TickCount64;
+
+        // Step 1: Detect new incoming party invite directly from InfoProxyPartyInvite.
+        if (stage == DeclineStage.Idle && currentInviteTime != lastNotifiedInviteTime)
+        {
+            CaptureInviter(proxy!);
+            if (string.IsNullOrWhiteSpace(inviterName))
+                return; // Wait 1 frame for InviterName to finish populating
+
+            // FATE Together: automatically ACCEPT party invites from paired room partners!
+            if (cfg.TogetherEnabled && cfg.TogetherAutoParty && Plugin.Instance.Together.IsPairedPartner(inviterName))
+            {
+                if (now - lastPartnerAcceptAttemptTick < 800) return;
+                lastPartnerAcceptAttemptTick = now;
+                try
+                {
+                    var accepted = proxy->RespondToInvitation(inviterName, true);
+                    Svc.Log.Info($"[FateFrenzy] FATE Together: accepted party invite from partner {DisplayName()} (accepted={accepted}).");
+                    if (accepted)
+                    {
+                        lastNotifiedInviteTime = currentInviteTime;
+                        Svc.Chat.Print($"[FateFrenzy] FATE Together: accepted party invite from {inviterName}!");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Svc.Log.Warning(ex, $"[FateFrenzy] FATE Together: failed to accept invite from {DisplayName()}.");
+                }
+                return;
+            }
+
+            lastNotifiedInviteTime = currentInviteTime;
+
+            if (wantNotify)
+            {
+                FateFrenzy.Core.External.DiscordWebhookService.SendPartyInviteAlert(inviterName, inviterWorld);
+            }
+
+            if (wantDecline)
+            {
+                var lo = Math.Max(0, cfg.DeclineInviteDelayMinSec);
+                var hi = Math.Max(lo, cfg.DeclineInviteDelayMaxSec);
+                var delayMs = (lo == hi ? lo : rng.Next(lo, hi + 1)) * 1000;
+
+                trackedInviteTime = currentInviteTime;
+                replySentForCurrentInvite = false;
+                nextActionTick = now + delayMs;
+                stage = DeclineStage.WaitingDelay;
+                Svc.Log.Info($"[FateFrenzy] Party invite from {DisplayName()} detected; declining in ~{delayMs / 1000}s.");
+            }
+            return;
+        }
+
+        if (!wantDecline)
+        {
+            ResetState();
+            return;
+        }
+
+        // Step 2: Execute state machine for declining.
+        switch (stage)
+        {
+            case DeclineStage.WaitingDelay:
+            {
+                if (now < nextActionTick) return;
+                TryNativeDecline(proxy!);
+                break;
+            }
+
+            case DeclineStage.VerifyingNativeDecline:
+            {
+                if (now < nextActionTick) return;
+
+                // Native RespondToInvitation didn't clear InviteTime (or dialog is still open) -> fall back to 2-step SelectYesno UI click!
+                if (TryClickFirstDialogNo())
+                {
+                    stage = DeclineStage.WaitingConfirmDialog;
+                    stageTimeoutTick = now + 4000;
+                }
+                else if (now >= stageTimeoutTick)
+                {
+                    Svc.Log.Warning($"[FateFrenzy] Party invite from {DisplayName()}: could not decline via native API or SelectYesno.");
+                    ResetState();
+                }
+                break;
+            }
+
+            case DeclineStage.WaitingConfirmDialog:
+            {
+                // Poll in case PostSetup fired on the same frame or was missed.
+                if (TryFindConfirmSelectYesno(out var confirmAddon))
+                {
+                    confirmDialogAddonId = confirmAddon->Id;
+                    nextActionTick = now + rng.Next(250, 500);
+                    stage = DeclineStage.WaitingConfirmClick;
+                    return;
+                }
+
+                if (now >= stageTimeoutTick)
+                {
+                    Svc.Log.Debug("[FateFrenzy] Party invite: 2nd confirm dialog never appeared; resetting.");
+                    ResetState();
+                }
+                break;
+            }
+
+            case DeclineStage.WaitingConfirmClick:
+            {
+                if (now < nextActionTick) return;
+                ClickSecondConfirmYes();
+                break;
+            }
+        }
     }
 
-    private void Decline()
+    private void TryNativeDecline(InfoProxyPartyInvite* proxy)
     {
         var who = DisplayName();
+        var now = Environment.TickCount64;
 
-        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(SelectYesnoAddon, out var addon) || !GenericHelpers.IsAddonReady(addon))
+        try
         {
-            Svc.Log.Debug("[FateFrenzy] Party invite: SelectYesno gone before decline; skipping.");
+            // Close any open party invite SelectYesno first or let RespondToInvitation handle it cleanly.
+            var responded = !string.IsNullOrEmpty(inviterName) && proxy->RespondToInvitation(inviterName, false);
+            Svc.Log.Info($"[FateFrenzy] Declined party invite from {who} (native RespondToInvitation={responded}).");
+
+            // If the invite SelectYesno was manually opened, close it so it doesn't linger.
+            var agent = AgentPartyInvite.Instance();
+            if (responded && agent is not null && agent->ConfirmAddonId != 0
+                && GenericHelpers.TryGetAddonByName<AtkUnitBase>(SelectYesnoAddon, out var openYesno)
+                && openYesno->Id == agent->ConfirmAddonId)
+            {
+                openYesno->Close(true);
+            }
+
+            if (responded && Plugin.Cfg.DeclineInviteReply && !replySentForCurrentInvite)
+            {
+                replySentForCurrentInvite = true;
+                SendReply();
+            }
+
+            // Wait briefly to confirm InviteTime clears; if it doesn't, fall back to 2-step UI clicks.
+            stage = DeclineStage.VerifyingNativeDecline;
+            nextActionTick = now + 600;
+            stageTimeoutTick = now + 2500;
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Warning(ex, "[FateFrenzy] Party invite: native RespondToInvitation threw; falling back to UI clicks.");
+            stage = DeclineStage.VerifyingNativeDecline;
+            nextActionTick = now + 100;
+            stageTimeoutTick = now + 2500;
+        }
+    }
+
+    private bool TryClickFirstDialogNo()
+    {
+        var agent = AgentPartyInvite.Instance();
+        if (agent is null || agent->ConfirmAddonId == 0) return false;
+
+        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(SelectYesnoAddon, out var addon)
+            || !GenericHelpers.IsAddonReady(addon)
+            || addon->Id != agent->ConfirmAddonId)
+        {
+            return false;
+        }
+
+        try
+        {
+            firstDialogAddonId = addon->Id;
+            new AddonMaster.SelectYesno((nint)addon).No();
+            Svc.Log.Info($"[FateFrenzy] Party invite (UI step 1/2): clicked No on SelectYesno (id={addon->Id}).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Svc.Log.Warning(ex, "[FateFrenzy] Party invite: UI step 1 (No) threw.");
+            return false;
+        }
+    }
+
+    private bool TryFindConfirmSelectYesno(out AtkUnitBase* addon)
+    {
+        addon = null;
+        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(SelectYesnoAddon, out var candidate)
+            || !GenericHelpers.IsAddonReady(candidate))
+        {
+            return false;
+        }
+
+        if (candidate->Id == firstDialogAddonId) return false;
+
+        var agent = AgentPartyInvite.Instance();
+        if ((agent is not null && agent->ConfirmAddonId == candidate->Id) || LooksLikeDeclineConfirmDialog(candidate))
+        {
+            addon = candidate;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void ClickSecondConfirmYes()
+    {
+        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(SelectYesnoAddon, out var addon)
+            || !GenericHelpers.IsAddonReady(addon)
+            || (confirmDialogAddonId != 0 && addon->Id != confirmDialogAddonId))
+        {
+            ResetState();
             return;
         }
 
         try
         {
-            new AddonMaster.SelectYesno((nint)addon).No();
-            Svc.Log.Info($"[FateFrenzy] Declined party invite from {who}.");
+            new AddonMaster.SelectYesno((nint)addon).Yes();
+            Svc.Log.Info($"[FateFrenzy] Party invite (UI step 2/2): confirmed decline with Yes for {DisplayName()}.");
+            if (Plugin.Cfg.DeclineInviteReply && !replySentForCurrentInvite)
+            {
+                replySentForCurrentInvite = true;
+                SendReply();
+            }
         }
         catch (Exception ex)
         {
-            Svc.Log.Warning(ex, "[FateFrenzy] Party invite: decline click threw.");
-            return;
+            Svc.Log.Warning(ex, "[FateFrenzy] Party invite: UI step 2 (Yes) threw.");
         }
 
-        if (Plugin.Cfg.DeclineInviteReply)
-            SendReply();
+        ResetState();
+    }
+
+    private static bool LooksLikeDeclineConfirmDialog(AtkUnitBase* addon)
+    {
+        try
+        {
+            var text = new AddonMaster.SelectYesno((nint)addon).Text ?? "";
+            return text.Contains("decline", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("ablehnen", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("refuser", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("辞退", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void SendReply()
@@ -157,14 +404,12 @@ internal sealed unsafe class PartyInviteWatcher : IDisposable
         return $"/tell {target} {body}";
     }
 
-    private void CaptureInviter()
+    private void CaptureInviter(InfoProxyPartyInvite* proxy)
     {
         inviterName = "";
         inviterWorld = "";
         try
         {
-            var proxy = InfoProxyPartyInvite.Instance();
-            if (proxy is null) return;
             inviterName = proxy->InviterName.ToString();
             var world = Svc.Data.GetExcelSheet<World>().GetRowOrDefault(proxy->InviterWorldId);
             inviterWorld = world?.Name.ExtractText() ?? "";

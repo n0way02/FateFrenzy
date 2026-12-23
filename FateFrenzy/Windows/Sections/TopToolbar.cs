@@ -17,6 +17,8 @@ internal static class TopToolbar
         var statsLabel = FontAwesomeIcon.ChartLine.ToIconString();
         var plugLabel = FontAwesomeIcon.Plug.ToIconString();
         var bugLabel = FontAwesomeIcon.Bug.ToIconString();
+        var notesLabel = FontAwesomeIcon.Star.ToIconString();
+        var tutLabel = FontAwesomeIcon.QuestionCircle.ToIconString();
         var infoLabel = FontAwesomeIcon.InfoCircle.ToIconString();
         var gearLabel = FontAwesomeIcon.Cog.ToIconString();
 
@@ -27,12 +29,13 @@ internal static class TopToolbar
         var spacingX = ImGui.GetStyle().ItemSpacing.X;
         var supportW = 76f;
         var supportH = MathF.Max(28f, ImGui.GetFrameHeight());
-        var totalW = btnW * 6 + supportW + spacingX * 6;
+        var totalW = btnW * 8 + supportW + spacingX * 8;
         ImGui.SameLine(ImGui.GetContentRegionAvail().X + ImGui.GetCursorPosX() - totalW);
 
         var rowY = ImGui.GetCursorPosY();
         var iconYOffset = MathF.Max(0f, (supportH - ImGui.GetFrameHeight()) * 0.5f);
 
+        ImGui.BeginGroup();
         ImGui.SetCursorPosY(rowY + iconYOffset);
         bool webClicked;
         using (ImRaii.PushFont(UiBuilder.IconFont))
@@ -65,6 +68,22 @@ internal static class TopToolbar
 
         ImGui.SameLine();
         ImGui.SetCursorPosY(rowY + iconYOffset);
+        bool notesClicked;
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        using (ImRaii.PushColor(ImGuiCol.Text, Styling.BrandYellow))
+            notesClicked = ImGui.Button(notesLabel + "##changelog");
+        HoverTip("Update Notes / Changelog");
+
+        ImGui.SameLine();
+        ImGui.SetCursorPosY(rowY + iconYOffset);
+        bool tutClicked;
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        using (ImRaii.PushColor(ImGuiCol.Text, Styling.AccentVioletSoft))
+            tutClicked = ImGui.Button(tutLabel + "##tutorial");
+        HoverTip("Interactive Guided Tutorial");
+
+        ImGui.SameLine();
+        ImGui.SetCursorPosY(rowY + iconYOffset);
         bool infoClicked;
         using (ImRaii.PushFont(UiBuilder.IconFont))
             infoClicked = ImGui.Button(infoLabel + "##about");
@@ -75,6 +94,7 @@ internal static class TopToolbar
         bool gearClicked;
         using (ImRaii.PushFont(UiBuilder.IconFont))
             gearClicked = ImGui.Button(gearLabel + "##gear");
+        Tutorial.RegisterTarget("settings_btn");
         HoverTip("Settings");
 
         ImGui.SameLine();
@@ -85,11 +105,15 @@ internal static class TopToolbar
             "FateFrenzy is 100% free, but keeping routes, patches and the live FATE tracker server running takes time and money. Please consider supporting!",
             () => UrlActions.OpenInBrowser("https://www.patreon.com/cw/n0way02"),
             () => UrlActions.OpenInBrowser("https://ko-fi.com/n0way02"));
+        ImGui.EndGroup();
+        Tutorial.RegisterTarget("top_toolbar");
 
         if (webClicked) UrlActions.OpenInBrowser("https://n0wayplugins.discloud.app/tracker");
         if (statsClicked) plugin.ToggleHistoryUi();
         if (plugClicked) plugin.ToggleDependenciesUi();
         if (bugClicked) UrlActions.OpenInBrowser("https://github.com/n0way02/FateFrenzy/issues/new");
+        if (notesClicked) plugin.ToggleChangelogUi();
+        if (tutClicked) Tutorial.Start();
         if (infoClicked) plugin.ToggleAboutUi();
         if (gearClicked) plugin.ToggleConfigUi();
     }

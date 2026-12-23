@@ -1,6 +1,7 @@
 using FateFrenzy.Core;
 using FateFrenzy.Core.Modes;
 using FateFrenzy.Core.Trading;
+using FateFrenzy.Core.Zones;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Utility;
@@ -18,17 +19,24 @@ internal static class GoalSummary
         [MaxGemstonesMode.ModeId] = (FontAwesomeIcon.Gem,       "Gemstones"),
         [RunCountMode.ModeId]     = (FontAwesomeIcon.ListOl,    "FATEs"),
         [TimeBoxedMode.ModeId]    = (FontAwesomeIcon.Stopwatch, "Time"),
+        [SharedFatesMode.ModeId]  = (FontAwesomeIcon.Trophy,    "Shared FATEs"),
+        [FollowLeaderMode.ModeId] = (FontAwesomeIcon.Users,     "Follow Leader"),
         [EndlessMode.ModeId]      = (FontAwesomeIcon.Infinity,  "Endless"),
     };
 
+    private static string quickJoinCode = "";
+
     public static void Draw(Configuration cfg)
     {
+        ImGui.BeginGroup();
         DrawSelector(cfg);
         ImGui.Spacing();
         DrawTargetRow(cfg);
 
         if (cfg.ActiveMode.Id != EndlessMode.ModeId)
             DrawThenRow(cfg);
+        ImGui.EndGroup();
+        Tutorial.RegisterTarget("goal_summary");
     }
 
     private static readonly AfterRunAction[] afterRunOrder =
@@ -91,6 +99,13 @@ internal static class GoalSummary
             if (DrawSegment(icon, label, mode.Id == activeId, new Vector2(segW, segH)))
             {
                 cfg.ModeId = mode.Id;
+                if (mode.Id == SharedFatesMode.ModeId)
+                {
+                    if (!SharedFateTracker.HasAnyExpansionSelected(cfg))
+                        cfg.SharedFateIncludeDT = true;
+                    SharedFateTracker.EnsureRefreshed(force: true);
+                    SharedFateTracker.SyncSelectedZones(cfg);
+                }
                 cfg.SaveDebounced();
             }
         }
@@ -189,6 +204,95 @@ internal static class GoalSummary
                 }
                 ImGui.SameLine();
                 Dim("minutes");
+                break;
+            }
+            case SharedFatesMode.ModeId:
+            {
+                SharedFateTracker.EnsureRefreshed();
+                var scale = ImGuiHelpers.GlobalScale;
+                var changed = false;
+
+                Caption("Expansions");
+                ImGui.SameLine(0, 8f * scale);
+                var shb = cfg.SharedFateIncludeShB;
+                if (ImGui.Checkbox("ShB##sf_shb", ref shb)) { cfg.SharedFateIncludeShB = shb; changed = true; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Include Shadowbringers Shared FATE zones (6 zones, Rank 3 MAX)");
+
+                ImGui.SameLine(0, 10f * scale);
+                var ew = cfg.SharedFateIncludeEW;
+                if (ImGui.Checkbox("EW##sf_ew", ref ew)) { cfg.SharedFateIncludeEW = ew; changed = true; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Include Endwalker Shared FATE zones (6 zones, Rank 3 MAX)");
+
+                ImGui.SameLine(0, 10f * scale);
+                var dt = cfg.SharedFateIncludeDT;
+                if (ImGui.Checkbox("DT##sf_dt", ref dt)) { cfg.SharedFateIncludeDT = dt; changed = true; }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Include Dawntrail Shared FATE zones (6 zones, Rank 4 MAX)");
+
+                if (changed)
+                {
+                    SharedFateTracker.SyncSelectedZones(cfg);
+                    cfg.SaveDebounced();
+                }
+
+                var (maxed, total, loaded) = SharedFateTracker.GetSelectedSummary(cfg);
+                var summaryTxt = total == 0
+                    ? "pick 1-3 expansions"
+                    : loaded == 0
+                        ? "loading..."
+                        : $"{maxed}/{total} zones MAX";
+                var summaryCol = total > 0 && maxed == total && loaded == total
+                    ? Styling.AccentMint
+                    : Styling.AccentAmber;
+
+                ImGui.SameLine(0, 12f * scale);
+                using (ImRaii.PushColor(ImGuiCol.Text, summaryCol))
+                    ImGui.TextUnformatted($"·  {summaryTxt}");
+
+                ImGui.SameLine(0, 10f * scale);
+                if (ImGui.SmallButton("Sync Zones##sf_sync"))
+                    SharedFateTracker.SyncSelectedZones(cfg);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Fill your zone queue above with all unlocked, non-MAX zones from your checked expansion(s).");
+
+                ImGui.SameLine(0, 4f * scale);
+                using (ImRaii.PushFont(UiBuilder.IconFont))
+                {
+                    if (ImGui.SmallButton($"{FontAwesomeIcon.Sync.ToIconString()}##sf_ref"))
+                        SharedFateTracker.EnsureRefreshed(force: true);
+                }
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Refresh live Shared FATE progress.");
+                break;
+            }
+            case FollowLeaderMode.ModeId:
+            {
+                var together = Plugin.Instance.Together;
+                var scale = ImGuiHelpers.GlobalScale;
+                if (together.IsConnected)
+                {
+                    var leaderName = together.Leader?.PlayerName ?? "Leader";
+                    var roleText = together.IsLeader
+                        ? $"Room {together.ActiveRoomCode}  ·  You are Leader ({together.Members.Count}/8)"
+                        : $"Room {together.ActiveRoomCode}  ·  Following {leaderName} ({together.Members.Count}/8) — no zones needed!";
+                    using (ImRaii.PushColor(ImGuiCol.Text, Styling.AccentMint))
+                        ImGui.TextUnformatted(roleText);
+                }
+                else
+                {
+                    Caption("Room Code");
+                    ImGui.SameLine(0, 8f * scale);
+                    ImGui.SetNextItemWidth(135f * scale);
+                    ImGui.InputTextWithHint("##fl_roomcode", "FF-XXXX-XXXX", ref quickJoinCode, 20);
+                    ImGui.SameLine(0, 6f * scale);
+                    if (ImGui.SmallButton("Join Room##fl_join"))
+                    {
+                        var c = quickJoinCode.Trim();
+                        if (!string.IsNullOrEmpty(c))
+                            _ = together.JoinRoomAsync(c);
+                    }
+                    ImGui.SameLine(0, 8f * scale);
+                    Dim(together.IsPendingApproval ? "Awaiting approval..." : "Enter Leader's code (no zones needed)");
+                }
                 break;
             }
             default:

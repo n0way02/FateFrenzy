@@ -82,6 +82,23 @@ public abstract partial class AutoCommon : TaskBase
         }
     }
 
+    /// <summary>
+    /// FFXIV blocks World Visit while in a party. Leave the party cleanly before invoking Lifestream.
+    /// (FATE Together will automatically re-invite group members once they arrive on the new world.)
+    /// </summary>
+    internal async Task LeavePartyBeforeWorldTravel(string scope)
+    {
+        if (Svc.Party.Length <= 1) return;
+
+        Diag($"{scope}: leaving party ({Svc.Party.Length} members) before world travel.");
+        Status = "Leaving party for world travel";
+        Chat.ExecuteCommand("/leave");
+
+        var deadline = Environment.TickCount64 + 4000;
+        while (Svc.Party.Length > 1 && Environment.TickCount64 < deadline && !CancelToken.IsCancellationRequested)
+            await DelayMs(200);
+    }
+
     internal async Task<bool> TravelToWorld(string targetWorldName, string scope, int timeoutMs = 180_000)
     {
         if (string.IsNullOrWhiteSpace(targetWorldName)) return true;
@@ -98,41 +115,62 @@ public abstract partial class AutoCommon : TaskBase
             return true;
         }
 
-        for (var attempt = 1; attempt <= 2 && !CancelToken.IsCancellationRequested; attempt++)
+        // If we are the FATE Together Leader, broadcast the destination world immediately so followers start traveling too!
+        var together = Plugin.Instance.Together;
+        var broadcastTarget = together.IsConnected && together.IsLeader;
+        if (broadcastTarget)
         {
-            var currentWorld = Svc.Objects.LocalPlayer?.CurrentWorld.ValueNullable?.Name.ToString() ?? "?";
-            Status = $"Traveling to world {targetWorldName}";
-            Diag($"{scope}#{attempt}: currently on '{currentWorld}', traveling to '{targetWorldName}' via '/li {targetWorldName}'.");
-
-            await PrepareForTeleport($"{scope}-world#{attempt}");
-            if (CancelToken.IsCancellationRequested) return false;
-
-            Chat.ExecuteCommand($"/li {targetWorldName}");
-            await DelayMs(1500);
-
-            var deadline = Environment.TickCount64 + timeoutMs;
-            while (Environment.TickCount64 < deadline && !CancelToken.IsCancellationRequested)
-            {
-                var zoning = Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51];
-                if (!zoning && !LifestreamIPC.IsBusy() && Svc.Objects.LocalPlayer is not null && IsOnWorld(targetWorldName))
-                {
-                    await DelayMs(1500);
-                    Diag($"{scope}: arrived on world '{targetWorldName}'.");
-                    return true;
-                }
-                await DelayMs(500);
-            }
-
-            if (IsOnWorld(targetWorldName))
-            {
-                await DelayMs(1500);
-                return true;
-            }
-
-            Warn($"{scope}#{attempt}: did not arrive on world '{targetWorldName}' within {timeoutMs / 1000}s.");
-            await DelayMs(2000);
+            together.PendingTargetWorld = targetWorldName;
+            together.TriggerSyncNow();
         }
 
-        return IsOnWorld(targetWorldName);
+        try
+        {
+            for (var attempt = 1; attempt <= 2 && !CancelToken.IsCancellationRequested; attempt++)
+            {
+                var currentWorld = Svc.Objects.LocalPlayer?.CurrentWorld.ValueNullable?.Name.ToString() ?? "?";
+                Status = $"Traveling to world {targetWorldName}";
+                Diag($"{scope}#{attempt}: currently on '{currentWorld}', traveling to '{targetWorldName}' via '/li {targetWorldName}'.");
+
+                await LeavePartyBeforeWorldTravel(scope);
+                await PrepareForTeleport($"{scope}-world#{attempt}");
+                if (CancelToken.IsCancellationRequested) return false;
+
+                Chat.ExecuteCommand($"/li {targetWorldName}");
+                await DelayMs(1500);
+
+                var deadline = Environment.TickCount64 + timeoutMs;
+                while (Environment.TickCount64 < deadline && !CancelToken.IsCancellationRequested)
+                {
+                    var zoning = Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51];
+                    if (!zoning && !LifestreamIPC.IsBusy() && Svc.Objects.LocalPlayer is not null && IsOnWorld(targetWorldName))
+                    {
+                        await DelayMs(1500);
+                        Diag($"{scope}: arrived on world '{targetWorldName}'.");
+                        return true;
+                    }
+                    await DelayMs(500);
+                }
+
+                if (IsOnWorld(targetWorldName))
+                {
+                    await DelayMs(1500);
+                    return true;
+                }
+
+                Warn($"{scope}#{attempt}: did not arrive on world '{targetWorldName}' within {timeoutMs / 1000}s.");
+                await DelayMs(2000);
+            }
+
+            return IsOnWorld(targetWorldName);
+        }
+        finally
+        {
+            if (broadcastTarget)
+            {
+                together.PendingTargetWorld = "";
+                together.TriggerSyncNow();
+            }
+        }
     }
 }

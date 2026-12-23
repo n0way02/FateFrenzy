@@ -16,13 +16,14 @@ namespace FateFrenzy.Windows;
 
 public sealed class ConfigWindow : Window, IDisposable
 {
-    private enum Tab { General, Filters, Classes, Gemstones, Repair, Consumables, Humanize, PartyInvites, GmAlert, Vouchers, Discord }
+    private enum Tab { General, Together, Filters, Classes, Gemstones, Repair, Consumables, Humanize, PartyInvites, GmAlert, Vouchers, Discord }
 
     private sealed record TabEntry(Tab Id, string Label, FontAwesomeIcon Icon, string Subtitle, string Keywords);
 
     private static readonly TabEntry[] Tabs =
     [
         new(Tab.General,      "General",         FontAwesomeIcon.Cog,        "Window, startup, and general automation preferences.", "general window startup login resume popout"),
+        new(Tab.Together,     "FATE Together",   FontAwesomeIcon.Users,      "Co-op rooms for 2 to 8 players: share a room code, follow a Leader, auto-party & world travel sync.", "together coop group room party friend partner sync"),
         new(Tab.Filters,      "FATE filters",    FontAwesomeIcon.Filter,     "Keeps the plugin off dying, late, or unwanted FATEs.", "fate filter progress time boss collection blacklist"),
         new(Tab.Classes,      "Class queue",     FontAwesomeIcon.UserShield, "Switch gearsets on start and advance when a job hits cap.", "class job gearset level queue swap"),
         new(Tab.Gemstones,    "Gemstones",       FontAwesomeIcon.Gem,        "Auto-spend Bicolor Gemstones once your wallet hits threshold.", "gemstone bicolor trader voucher shop"),
@@ -55,6 +56,15 @@ public sealed class ConfigWindow : Window, IDisposable
     }
 
     public void Dispose() { }
+
+    internal void SelectTabByName(string tabName)
+    {
+        if (Enum.TryParse<Tab>(tabName, ignoreCase: true, out var parsed))
+        {
+            activeTab = parsed;
+            searchQuery = string.Empty;
+        }
+    }
 
     public override void PreDraw()
     {
@@ -109,6 +119,7 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             DrawContent(cfg);
         }
+        Tutorial.RegisterTarget("cfg_center");
 
         // 3. RIGHT INFO / STATUS PANEL (Lightless-style Service, Plugins & Community)
         if (showRightPanel)
@@ -203,6 +214,7 @@ public sealed class ConfigWindow : Window, IDisposable
         switch (activeTab)
         {
             case Tab.General:      GeneralSettings.Draw(cfg); break;
+            case Tab.Together:     TogetherSettings.Draw(cfg); break;
             case Tab.Filters:      FilterSettings.Draw(cfg); break;
             case Tab.Classes:      ClassSettings.Draw(cfg); break;
             case Tab.Gemstones:    GemstoneSettings.Draw(cfg); break;

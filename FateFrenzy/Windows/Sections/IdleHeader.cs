@@ -82,6 +82,7 @@ internal static class IdleHeader
 
         ImGui.SetCursorScreenPos(origin);
         ImGui.Dummy(new Vector2(width, height));
+        Tutorial.RegisterTarget("status_card");
     }
 
     private static (Vector4 accent, FontAwesomeIcon icon, string label, string sub) Resolve(Configuration cfg)
@@ -90,13 +91,27 @@ internal static class IdleHeader
             return (Styling.AccentRose, FontAwesomeIcon.ExclamationTriangle, "SETUP NEEDED",
                 "Install the required plugins — open the plug menu.");
 
+        var together = Plugin.Instance.Together;
+        if (cfg.ActiveMode.Id == FollowLeaderMode.ModeId)
+        {
+            if (!together.IsConnected)
+                return (Styling.AccentAmber, FontAwesomeIcon.Users, "JOIN A ROOM",
+                    "Enter your Leader's Room Code below under Follow Leader.");
+            return (Styling.AccentMint, FontAwesomeIcon.CheckCircle, "READY TO FOLLOW",
+                $"Room {together.ActiveRoomCode}  ·  Following {together.Leader?.PlayerName ?? "Leader"} ({together.Members.Count}/8)");
+        }
+
         var zones = ZoneSelection.ResolveStartList(cfg).Count;
         if (zones == 0)
             return (Styling.AccentAmber, FontAwesomeIcon.MapMarkedAlt, "PICK YOUR ZONES",
                 "Tick zones below to build your grind order.");
 
+        var togetherTag = cfg.TogetherEnabled && together.IsConnected
+            ? $"  ·  Together ({together.Members.Count}/8)"
+            : "";
+
         return (Styling.AccentMint, FontAwesomeIcon.CheckCircle, "READY TO GRIND",
-            $"{zones} zone{(zones == 1 ? "" : "s")}  ·  {StopSummary(cfg)}");
+            $"{zones} zone{(zones == 1 ? "" : "s")}  ·  {StopSummary(cfg)}{togetherTag}");
     }
 
     private static string StopSummary(Configuration cfg) => cfg.ActiveMode.Id switch
@@ -104,6 +119,8 @@ internal static class IdleHeader
         MaxGemstonesMode.ModeId => $"stops at {cfg.TargetGemstoneCount} gems",
         RunCountMode.ModeId     => $"stops after {cfg.TargetFateCount} FATEs",
         TimeBoxedMode.ModeId    => $"stops after {cfg.TargetMinutes} min",
+        SharedFatesMode.ModeId  => "stops when Shared FATEs hit MAX",
+        FollowLeaderMode.ModeId => "follows your FATE Together Leader",
         EndlessMode.ModeId      => "runs until you stop",
         _                       => "ready",
     };

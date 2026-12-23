@@ -24,7 +24,8 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
     private readonly IReadOnlyList<ZoneInfo> zones = zones;
     private readonly AutoFateSession session = session;
     private int zoneIndex = zones.Count == 0 ? 0 : Math.Clamp(startIndex, 0, zones.Count - 1);
-    private ZoneInfo zone => zones[zoneIndex];
+    private ZoneInfo? togetherOverrideZone;
+    private ZoneInfo zone => (Plugin.Instance.Together.ShouldFollowLeader ? togetherOverrideZone : null) ?? zones[zoneIndex];
 
     public int ZoneIndex => zoneIndex;
 
@@ -123,6 +124,7 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
         BetweenFates,         // Have a target FATE; move (or activate prep NPC) and arrive.
         Engaging,             // CurrentFate is set; fight until it ends or we KO.
         WaitingForFates,      // No eligible FATE; idle-scan with optional zone swap.
+        FollowLeaderSync,     // FATE Together: match Leader's World, Zone, and Instance.
         ChangeInstance,       // Switch instances when current is empty.
         BuyGysahlGreens,      // Teleport to Limsa and purchase Gysahl Greens.
     }
@@ -259,6 +261,10 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
                         Status = $"Waiting for FATEs in {zone.Name} (no other reachable zone)";
                         Diag("No other reachable zone to rotate to; continuing to wait here");
                     }
+                    break;
+
+                case GrindState.FollowLeaderSync:
+                    await DoFollowLeaderSync();
                     break;
 
                 case GrindState.ChangeInstance:
@@ -416,11 +422,57 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
             }
         }
 
+        if (Plugin.Cfg.ActiveMode.Id == Core.Modes.SharedFatesMode.ModeId)
+        {
+            SharedFateTracker.EnsureRefreshed();
+
+            if (SharedFateTracker.AreAllSelectedZonesComplete(Plugin.Cfg, zones))
+            {
+                Status = "Stop condition met (Shared FATEs maxed)";
+                Diag("All selected Shared FATE zones have reached MAX rank; exiting");
+                session.CompletedByStopCondition = true;
+                return GrindState.AllDone;
+            }
+
+            if (SharedFateTracker.IsSharedFateZone(zone.TerritoryId) && SharedFateTracker.IsZoneComplete(zone.TerritoryId))
+            {
+                if (zones.Count > 1)
+                {
+                    Diag($"Shared FATE zone {zone.Name} ({zone.TerritoryId}) reached MAX rank; swapping to next incomplete zone.");
+                    return GrindState.SwapZone;
+                }
+                else
+                {
+                    Status = "Stop condition met (Shared FATE zone maxed)";
+                    Diag($"Shared FATE zone {zone.Name} ({zone.TerritoryId}) reached MAX rank and no other zones selected; exiting");
+                    session.CompletedByStopCondition = true;
+                    return GrindState.AllDone;
+                }
+            }
+        }
+
         if (StopConditionMet())
             return GrindState.AllDone;
 
         if ((Plugin.Cfg.BuyGysahlGreens && GetGysahlGreensCount() == 0 && Plugin.Cfg.ChocoboStance != "None") || IsMerchantWindowOpen())
             return GrindState.BuyGysahlGreens;
+
+        // FATE Together: followers sync World -> Zone -> Instance with the room Leader before picking FATEs.
+        var together = Plugin.Instance.Together;
+        if (together.ShouldFollowLeader && together.Leader is { } leaderSnap && !leaderSnap.InMaintenance)
+        {
+            if (NeedsLeaderLocationSync(leaderSnap))
+                return GrindState.FollowLeaderSync;
+        }
+        else if (Plugin.Cfg.TogetherEnabled && Plugin.Cfg.TogetherStopWhenLeaderStops
+                 && together.IsConnected && !together.IsLeader
+                 && together.Leader is { IsOnline: true, IsRunning: false })
+        {
+            Status = "Stop condition met (FATE Together Leader stopped)";
+            Diag("FATE Together: Leader stopped; stopping follower as configured.");
+            session.CompletedByStopCondition = true;
+            return GrindState.AllDone;
+        }
 
         if (Svc.ClientState.TerritoryType != zone.TerritoryId)
             return GrindState.WrongZone;
@@ -469,6 +521,19 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
 
         var player = Svc.Objects.LocalPlayer;
         if (player is null) return GrindState.Idle;
+
+        // While following a FATE Together Leader, strictly follow the Leader's FATE (never pick a different FATE!).
+        if (Plugin.Instance.Together.ShouldFollowLeader)
+        {
+            var followLeader = Plugin.Instance.Together.Leader;
+            if (followLeader is { FateId: > 0 } && followLeader.TerritoryId == Svc.ClientState.TerritoryType
+                && PublicEvent.GetFateById(followLeader.FateId) is not null)
+            {
+                return GrindState.BetweenFates;
+            }
+            Status = followLeader is null ? "Waiting for Leader..." : $"Waiting for {followLeader.PlayerName} to pick a FATE...";
+            return GrindState.WaitingForFates;
+        }
 
         if (FateScanner.PickNext(Plugin.Cfg, player.Position, sessionStuckFateIds, returnToFateId) is not null)
             return GrindState.BetweenFates;
@@ -582,24 +647,44 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
             var nextWorld = GetNextWorld();
             if (nextWorld is not null)
             {
-                Diag($"Single-zone: switching world to {nextWorld} via Lifestream");
-                Status = $"Switching world to {nextWorld}";
-                Chat.ExecuteCommand($"/li {nextWorld}");
-                await DelayMs(3000);
-
-                var start = Environment.TickCount64;
-                while (LifestreamIPC.IsBusy() && Environment.TickCount64 - start < 60000)
+                var together = Plugin.Instance.Together;
+                var broadcast = together.IsConnected && together.IsLeader;
+                if (broadcast)
                 {
-                    if (CancelToken.IsCancellationRequested) return false;
-                    await DelayMs(1000);
+                    together.PendingTargetWorld = nextWorld;
+                    together.TriggerSyncNow();
                 }
 
-                while ((Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51]) && Environment.TickCount64 - start < 60000)
+                try
                 {
-                    if (CancelToken.IsCancellationRequested) return false;
-                    await DelayMs(1000);
+                    await LeavePartyBeforeWorldTravel("world-rotation");
+                    Diag($"Single-zone: switching world to {nextWorld} via Lifestream");
+                    Status = $"Switching world to {nextWorld}";
+                    Chat.ExecuteCommand($"/li {nextWorld}");
+                    await DelayMs(3000);
+
+                    var start = Environment.TickCount64;
+                    while (LifestreamIPC.IsBusy() && Environment.TickCount64 - start < 60000)
+                    {
+                        if (CancelToken.IsCancellationRequested) return false;
+                        await DelayMs(1000);
+                    }
+
+                    while ((Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51]) && Environment.TickCount64 - start < 60000)
+                    {
+                        if (CancelToken.IsCancellationRequested) return false;
+                        await DelayMs(1000);
+                    }
+                    await DelayMs(2000);
                 }
-                await DelayMs(2000);
+                finally
+                {
+                    if (broadcast)
+                    {
+                        together.PendingTargetWorld = "";
+                        together.TriggerSyncNow();
+                    }
+                }
             }
             return true;
         }
@@ -724,6 +809,93 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
         {
             waitForExpiryFateId = fateId;
             waitForExpiryStartedAtMs = Environment.TickCount64;
+        }
+    }
+
+    private bool NeedsLeaderLocationSync(Core.Together.TogetherMemberSnapshot leader)
+    {
+        var curWorld = GetCurrentWorldName();
+        var desiredWorld = !string.IsNullOrWhiteSpace(leader.TargetWorld) ? leader.TargetWorld : leader.CurrentWorld;
+        if (!string.IsNullOrWhiteSpace(desiredWorld)
+            && !string.IsNullOrWhiteSpace(curWorld)
+            && !curWorld.Equals(desiredWorld, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (leader.TerritoryId != 0 && Svc.ClientState.TerritoryType != leader.TerritoryId)
+        {
+            var match = ZoneRegistry.Zones.FirstOrDefault(z => z.TerritoryId == leader.TerritoryId);
+            if (match is not null)
+            {
+                ZoneStateReader.Refresh(match);
+                if (match.Unlocked) return true;
+            }
+        }
+
+        if (leader.InstanceNumber > 0 && Svc.ClientState.TerritoryType == leader.TerritoryId
+            && Svc.ClientState.Instance > 0 && Svc.ClientState.Instance != leader.InstanceNumber)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private async Task DoFollowLeaderSync()
+    {
+        var leader = Plugin.Instance.Together.Leader;
+        if (leader is null || !Plugin.Instance.Together.ShouldFollowLeader) return;
+
+        // 1. World sync (uses TargetWorld as soon as Leader starts traveling so everyone arrives together!)
+        var curWorld = GetCurrentWorldName();
+        var desiredWorld = !string.IsNullOrWhiteSpace(leader.TargetWorld) ? leader.TargetWorld : leader.CurrentWorld;
+        if (!string.IsNullOrWhiteSpace(desiredWorld)
+            && !string.IsNullOrWhiteSpace(curWorld)
+            && !curWorld.Equals(desiredWorld, StringComparison.OrdinalIgnoreCase))
+        {
+            Diag($"FATE Together: Leader is heading to/on {desiredWorld} (we are on {curWorld}); traveling now to arrive together.");
+            await TravelToWorld(desiredWorld, "together-follow-world");
+            return;
+        }
+
+        // 2. Zone sync
+        if (leader.TerritoryId != 0 && Svc.ClientState.TerritoryType != leader.TerritoryId)
+        {
+            var match = ZoneRegistry.Zones.FirstOrDefault(z => z.TerritoryId == leader.TerritoryId);
+            if (match is not null)
+            {
+                ZoneStateReader.Refresh(match);
+                if (match.Unlocked)
+                {
+                    togetherOverrideZone = match;
+                    Status = $"Following Leader to {match.Name}";
+                    Diag($"FATE Together: teleporting to Leader's zone {match.Name} ({match.TerritoryId}).");
+                    await TeleportToTerritory(match.TerritoryId, match.CentralLanding, "together-follow-zone", TeleportWatchdogMs);
+                    return;
+                }
+                else
+                {
+                    Svc.Chat.PrintError($"[FateFrenzy] FATE Together: Leader moved to {match.Name}, which is locked on your character!");
+                    await DelayMs(3000);
+                    return;
+                }
+            }
+        }
+
+        // 3. Instance sync (keeps party intact — same world!)
+        if (leader.InstanceNumber > 0 && Svc.ClientState.TerritoryType == leader.TerritoryId
+            && Svc.ClientState.Instance > 0 && Svc.ClientState.Instance != leader.InstanceNumber)
+        {
+            Status = $"Following Leader to Instance {leader.InstanceNumber}";
+            Diag($"FATE Together: switching from instance {Svc.ClientState.Instance} to Leader's instance {leader.InstanceNumber}.");
+            await PrepareForTeleport("together-instance");
+            Chat.ExecuteCommand($"/li {leader.InstanceNumber}");
+            await DelayMs(2500);
+
+            var deadline = Environment.TickCount64 + 45_000;
+            while (LifestreamIPC.IsBusy() && Environment.TickCount64 < deadline && !CancelToken.IsCancellationRequested)
+                await DelayMs(500);
         }
     }
 
