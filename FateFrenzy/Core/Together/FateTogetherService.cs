@@ -96,6 +96,7 @@ internal sealed class FateTogetherService : IDisposable
     public Vector3 CurrentTargetFatePos { get; set; }
     public long ScheduledStartAtMs { get; set; }
     public string PendingTargetWorld { get; set; } = "";
+    public long LastPartyTeleportAcceptedMs { get; set; }
     public uint ActiveHumanizeCityId { get; set; }
     public long ActiveHumanizeUntilTs { get; set; }
 
@@ -172,15 +173,38 @@ internal sealed class FateTogetherService : IDisposable
 
             if (!isPartyTeleportOffer) return;
 
-            if (cfg.TogetherAcceptPartyTeleport)
+            var leaderSnap = Leader;
+            var isCityHubTeleport =
+                text.Contains("Limsa", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Gridania", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Ul'dah", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Tuliyollal", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Solution Nine", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Sharlayan", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Radz-at-Han", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Crystarium", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Eulmore", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Kugane", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Foundation", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Idyllshire", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Rhalgr", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Mor Dhona", StringComparison.OrdinalIgnoreCase);
+
+            var leaderInMaintenance = leaderSnap is null || leaderSnap.InMaintenance || !leaderSnap.IsRunning;
+            var leaderHumanizing = string.Equals(leaderSnap?.Phase, "Humanizing", StringComparison.OrdinalIgnoreCase);
+
+            // Never accept a party teleport if the Leader is trading gemstones / repairing / idle,
+            // or teleporting to a city hub (except during a synchronized Humanizer break).
+            if (cfg.TogetherAcceptPartyTeleport && !leaderInMaintenance && (!isCityHubTeleport || leaderHumanizing))
             {
+                LastPartyTeleportAcceptedMs = Environment.TickCount64;
                 master.Yes();
                 Svc.Log.Info($"[FateFrenzy] FATE Together: accepted party teleport offer ('{text}').");
             }
             else
             {
                 master.No();
-                Svc.Log.Info($"[FateFrenzy] FATE Together: declined party teleport offer ('{text}') per config.");
+                Svc.Log.Info($"[FateFrenzy] FATE Together: declined party teleport offer ('{text}', maintenance={leaderInMaintenance}, cityHub={isCityHubTeleport}).");
             }
         }
         catch (Exception ex)

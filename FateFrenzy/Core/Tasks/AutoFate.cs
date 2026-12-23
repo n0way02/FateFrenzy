@@ -461,6 +461,24 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
         var together = Plugin.Instance.Together;
         if (together.ShouldFollowLeader && together.Leader is { } leaderSnap && !leaderSnap.InMaintenance)
         {
+            // If we just accepted a Party Teleport Offer from the Leader, wait briefly for the cast/zoning
+            // to complete so we don't fire a duplicate teleport of our own!
+            if (Environment.TickCount64 - together.LastPartyTeleportAcceptedMs < 8_000)
+            {
+                Status = "Accepting Leader's teleport...";
+                return GrindState.Idle;
+            }
+
+            // If we are ALREADY in the Leader's zone (e.g. arrived via Party Teleport Offer),
+            // immediately sync togetherOverrideZone so WrongZone never teleports us back to the old zone!
+            if (leaderSnap.TerritoryId != 0 && Svc.ClientState.TerritoryType == leaderSnap.TerritoryId
+                && zone.TerritoryId != leaderSnap.TerritoryId)
+            {
+                var arrivedMatch = ZoneRegistry.Zones.FirstOrDefault(z => z.TerritoryId == leaderSnap.TerritoryId);
+                if (arrivedMatch is not null)
+                    togetherOverrideZone = arrivedMatch;
+            }
+
             if (NeedsLeaderLocationSync(leaderSnap))
                 return GrindState.FollowLeaderSync;
         }
