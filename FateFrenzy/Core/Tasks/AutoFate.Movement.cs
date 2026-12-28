@@ -72,8 +72,12 @@ public sealed partial class AutoFate
                 }
             }
 
-            // Mid-path retargeting (skip when we're heading back to a FATE we died in).
+            // Mid-path retargeting (skip when heading back to a FATE we died in, or while casting/zoning a teleport).
             if (returnToFateId != targetId
+             && !Svc.Condition[ConditionFlag.Casting]
+             && !Svc.Condition[ConditionFlag.Casting87]
+             && !Svc.Condition[ConditionFlag.BetweenAreas]
+             && !Svc.Condition[ConditionFlag.BetweenAreas51]
              && Environment.TickCount64 - lastRetargetAtMs >= MidPathRetargetIntervalMs)
             {
                 lastRetargetAtMs = Environment.TickCount64;

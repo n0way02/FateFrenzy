@@ -66,5 +66,5 @@ internal sealed class NavmeshIPC
             (Vector3?)null, "[NavmeshIPC] NearestPointReachable failed");
 
     public void Stop()
-        => IpcGate.Run(pathStop.HasFunction, pathStop.InvokeAction, "[NavmeshIPC] Stop failed");
+        => IpcGate.Run(pathStop.HasAction, pathStop.InvokeAction, "[NavmeshIPC] Stop failed");
 }

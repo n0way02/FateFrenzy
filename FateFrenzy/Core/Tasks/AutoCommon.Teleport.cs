@@ -184,10 +184,15 @@ public abstract partial class AutoCommon
         return bestTargetingMe ?? bestNearbyHostile;
     }
 
+    // Tracks whether the most recent direct Telepo->Teleport() call was rejected immediately by the client
+    // (the signature of FFXIV's stuck "Another teleport is already underway." state).
+    private bool lastDirectTeleportRejected;
+
     // Casts native FFXIV Telepo->Teleport directly (works while flying in mid-air or mounted!).
     // Returns true if the teleport completed cleanly; returns false so callers can fall back if needed.
     internal async Task<bool> TryDirectAetheryteTeleport(uint targetTerritoryId, uint aetheryteId, Vector3 aetherytePos, string scope, bool allowSameZone)
     {
+        lastDirectTeleportRejected = false;
         if (aetheryteId == 0) return false;
         var startTerr = Svc.ClientState.TerritoryType;
         if (!allowSameZone && startTerr == targetTerritoryId) return true;
@@ -195,17 +200,28 @@ public abstract partial class AutoCommon
         var beforePos = Svc.Objects.LocalPlayer?.Position;
         NavmeshIPC.Instance.Stop();
 
+        // If a leftover Aetheryte Ticket SelectYesno dialog is already open, handle it first so it doesn't block Telepo.
+        if (IsAetheryteTicketYesnoOpen())
+        {
+            Diag($"{scope}: lingering Aetheryte Ticket SelectYesno detected before teleport; confirming.");
+            TryConfirmReturnYesno();
+            await DelayMs(600);
+        }
+
         var issued = CastDirectTeleport(aetheryteId);
         if (!issued)
         {
-            Diag($"{scope}: direct Telepo({aetheryteId}) returned false ({ConditionTag()})");
+            lastDirectTeleportRejected = true;
+            Diag($"{scope}: direct Telepo({aetheryteId}) returned false ({ConditionTag()}) — teleport likely already underway");
             return false;
         }
 
         Diag($"{scope}: cast direct mid-air Teleport to aetheryte #{aetheryteId} ({ConditionTag()})");
 
-        // Wait up to 2.5s for cast or zoning to begin
-        var castWaitEnd = Environment.TickCount64 + 2_500;
+        // Wait up to 3.5s for cast or zoning to begin. If an Aetheryte Ticket confirmation dialog pops up,
+        // give user addons (e.g. YesAlready) 1s to handle it, then confirm automatically so Telepo never jams.
+        var castWaitEnd = Environment.TickCount64 + 3_500;
+        var ticketSeenAt = 0L;
         var started = false;
         while (Environment.TickCount64 < castWaitEnd && !CancelToken.IsCancellationRequested)
         {
@@ -218,6 +234,22 @@ public abstract partial class AutoCommon
                 started = true;
                 break;
             }
+
+            if (IsAetheryteTicketYesnoOpen())
+            {
+                if (ticketSeenAt == 0)
+                {
+                    ticketSeenAt = Environment.TickCount64;
+                }
+                else if (Environment.TickCount64 - ticketSeenAt >= 1_000)
+                {
+                    Diag($"{scope}: confirming Aetheryte Ticket SelectYesno prompt.");
+                    TryConfirmReturnYesno();
+                    ticketSeenAt = Environment.TickCount64 + 2_000;
+                    castWaitEnd = Environment.TickCount64 + 3_500;
+                }
+            }
+
             await DelayMs(100);
         }
 
@@ -346,6 +378,17 @@ public abstract partial class AutoCommon
         => GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectYesno, out var addon)
         && GenericHelpers.IsAddonReady(addon);
 
+    private static unsafe bool IsAetheryteTicketYesnoOpen()
+    {
+        if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectYesno, out var addon)) return false;
+        if (!GenericHelpers.IsAddonReady(addon)) return false;
+        var text = new AddonMaster.SelectYesno(addon).Text ?? string.Empty;
+        return text.Contains("aetheryte ticket", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("billet de téléportation", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Ätheryten-Ticket", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("転送網利用券", StringComparison.Ordinal);
+    }
+
     private static unsafe bool TryConfirmReturnYesno()
     {
         if (!GenericHelpers.TryGetAddonByName<AtkUnitBase>(AfgConstants.AddonNames.SelectYesno, out var addon)) return false;
@@ -420,13 +463,30 @@ public abstract partial class AutoCommon
         {
             if (Svc.ClientState.TerritoryType == territoryId) return true;
 
-            // Attempt 1-2: cast native Telepo directly (works while flying in mid-air, no landing/dismount!).
+            // Attempt 1+: cast native Telepo directly (works while flying in mid-air, no landing/dismount!).
+            var directRejected = false;
             if (ZoneAetherytes.TryFindNearest(territoryId, dest, out var directAetheryte) && directAetheryte.Id != 0)
             {
                 await PrepareForTeleport($"{label}#{i}", dismountRequired: false);
                 if (CancelToken.IsCancellationRequested) break;
                 if (await TryDirectAetheryteTeleport(territoryId, directAetheryte.Id, directAetheryte.Position, $"{label}#{i}", allowSameZone: false))
                     return true;
+                directRejected = lastDirectTeleportRejected;
+            }
+
+            // If FFXIV rejected Telepo->Teleport immediately ("Another teleport is already underway"),
+            // don't pile a duplicate clib o.Teleport on top of it — wait briefly or clear via Return right away!
+            if (directRejected)
+            {
+                if (!returnedHome)
+                {
+                    Diag($"{label}#{i}: direct Telepo was rejected; skipping duplicate clib teleport and clearing via Return home.");
+                    returnedHome = true;
+                    await TryReturnHome(label);
+                    continue;
+                }
+                await DelayMs(TeleportRetryBackoffMs);
+                continue;
             }
 
             // Fallback: clib Teleport (requires grounded/dismounted)
