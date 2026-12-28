@@ -4,13 +4,16 @@ using ECommons.Automation;
 using ECommons.DalamudServices;
 using ECommons.UIHelpers.AddonMasterImplementations;
 using FFXIVClientStructs.FFXIV.Component.GUI;
+using System;
+using System.Globalization;
 using System.Threading.Tasks;
 
 namespace FateFrenzy.Core.Tasks;
 
-public sealed class AutoAfterRun(AfterRunAction action) : AutoCommon
+public sealed class AutoAfterRun(AfterRunAction action, bool runCustomCommands = false) : AutoCommon
 {
     private readonly AfterRunAction action = action;
+    private readonly bool runCustomCommands = runCustomCommands;
 
     private const int ReadyWaitMs = 20_000;
     private const int YesnoWaitMs = 6_000;
@@ -22,6 +25,12 @@ public sealed class AutoAfterRun(AfterRunAction action) : AutoCommon
         // Don't issue the command mid-combat / mid-transition; wait for a clean grounded state first.
         await WaitUntilTimed(IsSafeToFinish, ReadyWaitMs, "afterrun-ready");
         if (CancelToken.IsCancellationRequested) return;
+
+        if (runCustomCommands || action == AfterRunAction.ExecuteCommands)
+        {
+            await ExecuteCustomCommands();
+            if (CancelToken.IsCancellationRequested) return;
+        }
 
         switch (action)
         {
@@ -55,6 +64,47 @@ public sealed class AutoAfterRun(AfterRunAction action) : AutoCommon
                 await DelayMs(PreCommandSettleMs);
                 Chat.ExecuteCommand("/xlkill");
                 break;
+        }
+    }
+
+    private async Task ExecuteCustomCommands()
+    {
+        var commands = Plugin.Cfg.AfterRunCommands;
+        if (commands.Count == 0) return;
+
+        Status = "Running after-run commands";
+        Diag($"After-run: executing {commands.Count} custom command(s).");
+
+        for (var i = 0; i < commands.Count; i++)
+        {
+            if (CancelToken.IsCancellationRequested) return;
+            var raw = (commands[i] ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(raw)) continue;
+
+            // Support optional "/wait <seconds>" pacing between commands
+            if (raw.StartsWith("/wait ", StringComparison.OrdinalIgnoreCase))
+            {
+                var arg = raw[6..].Trim();
+                if (double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out var secs) && secs > 0)
+                {
+                    var ms = (int)Math.Clamp(secs * 1000.0, 100, 300_000);
+                    Diag($"After-run: waiting {secs:F1}s.");
+                    await DelayMs(ms);
+                    continue;
+                }
+            }
+
+            if (!raw.StartsWith('/'))
+            {
+                Warn($"After-run: skipping invalid command '{raw}' (must start with '/').");
+                continue;
+            }
+
+            await DelayMs(PreCommandSettleMs);
+            if (CancelToken.IsCancellationRequested) return;
+
+            Diag($"After-run command [{i + 1}/{commands.Count}]: {raw}");
+            Chat.ExecuteCommand(raw);
         }
     }
 

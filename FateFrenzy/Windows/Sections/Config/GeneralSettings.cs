@@ -7,10 +7,13 @@ namespace FateFrenzy.Windows.Sections.Config;
 
 internal static class GeneralSettings
 {
+    private static string newAfterRunCmd = "";
+
     public static void Draw(Configuration cfg)
     {
         DrawWindowGroup(cfg);
         DrawBehaviorGroup(cfg);
+        DrawTerminationGroup(cfg);
         DrawCombatGroup(cfg);
         DrawMultiZoneGroup(cfg);
         DrawChocoboGroup(cfg);
@@ -124,6 +127,138 @@ internal static class GeneralSettings
                 SettingsControls.ToggleWidth,
                 () => SettingsControls.DrawToggle(cfg, () => cfg.KeepTextAdvanceOnStop, v => cfg.KeepTextAdvanceOnStop = v, "##gen_keep_textadv"),
                 SettingsRow.ToggleHeight);
+        }
+    }
+
+    private static void DrawTerminationGroup(Configuration cfg)
+    {
+        using var group = SettingsGroup.Begin("Loop Termination & After-Run Commands");
+        var scale = ImGuiHelpers.GlobalScale;
+
+        SettingsRow.Draw("Enable loop termination",
+            "Automatically stop the FATE grind when any checked termination condition below is met (all off by default).",
+            SettingsControls.ToggleWidth,
+            () => SettingsControls.DrawToggle(cfg, () => cfg.TerminationEnabled, v => cfg.TerminationEnabled = v, "##term_enable"),
+            SettingsRow.ToggleHeight);
+
+        using (Dalamud.Interface.Utility.Raii.ImRaii.Disabled(!cfg.TerminationEnabled))
+        {
+            SettingsRow.DrawBlock("Termination conditions",
+                "Stop the run cleanly (and trigger your After-Run action / commands) when any enabled condition is reached.",
+                () =>
+                {
+                    var stopLvl = cfg.StopAtLevelEnabled;
+                    if (ImGui.Checkbox("Stop Looping @ Level##term_stoplvl", ref stopLvl))
+                    {
+                        cfg.StopAtLevelEnabled = stopLvl;
+                        cfg.SaveDebounced();
+                    }
+                    if (stopLvl)
+                    {
+                        ImGui.SameLine(0, 10f * scale);
+                        ImGui.SetNextItemWidth(90f * scale);
+                        var lvl = cfg.StopAtLevel;
+                        if (ImGui.InputInt("##term_lvlval", ref lvl, 1, 5))
+                        {
+                            cfg.StopAtLevel = Math.Clamp(lvl, 1, 100);
+                            cfg.SaveDebounced();
+                        }
+                    }
+
+                    var noRested = cfg.StopWhenNoRestedXp;
+                    if (ImGui.Checkbox("Stop When No Rested XP##term_rested", ref noRested))
+                    {
+                        cfg.StopWhenNoRestedXp = noRested;
+                        cfg.SaveDebounced();
+                    }
+
+                    var invFull = cfg.StopWhenInventoryFull;
+                    if (ImGui.Checkbox("Stop Looping when Inventory is full##term_invfull", ref invFull))
+                    {
+                        cfg.StopWhenInventoryFull = invFull;
+                        cfg.SaveDebounced();
+                    }
+                });
+        }
+
+        SettingsRow.Draw("Execute Commands (After Run)",
+            "Run a list of custom slash commands in order once the grind finishes its stop condition (supports /wait <seconds> between commands).",
+            SettingsControls.ToggleWidth,
+            () => SettingsControls.DrawToggle(cfg, () => cfg.AfterRunExecuteCommands, v => cfg.AfterRunExecuteCommands = v, "##afterrun_exec_cmds"),
+            SettingsRow.ToggleHeight);
+
+        if (cfg.AfterRunExecuteCommands || cfg.AfterRun == AfterRunAction.ExecuteCommands)
+        {
+            SettingsRow.DrawBlock("After-run slash commands",
+                "Enter commands starting with / (e.g. /autoduty start, /li home, /wait 3). They execute in order from top to bottom.",
+                () =>
+                {
+                    var addBtnW = 108f * scale;
+                    var availW = ImGui.GetContentRegionAvail().X;
+                    ImGui.SetNextItemWidth(Math.Max(140f * scale, availW - addBtnW - 8f * scale));
+                    var submitted = ImGui.InputTextWithHint(
+                        "##afterrun_cmd_input",
+                        "enter command starting with /",
+                        ref newAfterRunCmd,
+                        256,
+                        ImGuiInputTextFlags.EnterReturnsTrue);
+
+                    ImGui.SameLine(0, 8f * scale);
+                    if ((ImGui.Button("Add Command##afterrun_cmd_add", new System.Numerics.Vector2(addBtnW, 0)) || submitted))
+                    {
+                        var trimmed = (newAfterRunCmd ?? string.Empty).Trim();
+                        if (!string.IsNullOrEmpty(trimmed))
+                        {
+                            if (!trimmed.StartsWith('/')) trimmed = "/" + trimmed;
+                            cfg.AfterRunCommands.Add(trimmed);
+                            cfg.SaveDebounced();
+                            newAfterRunCmd = "";
+                        }
+                    }
+
+                    if (cfg.AfterRunCommands.Count > 0)
+                    {
+                        Styling.VSpace(4f);
+                        for (var i = 0; i < cfg.AfterRunCommands.Count; i++)
+                        {
+                            var cmd = cfg.AfterRunCommands[i];
+                            ImGui.PushID(i);
+
+                            using (Dalamud.Interface.Utility.Raii.ImRaii.Disabled(i == 0))
+                            {
+                                if (ImGui.SmallButton("^##up"))
+                                {
+                                    (cfg.AfterRunCommands[i - 1], cfg.AfterRunCommands[i]) = (cfg.AfterRunCommands[i], cfg.AfterRunCommands[i - 1]);
+                                    cfg.SaveDebounced();
+                                }
+                            }
+                            ImGui.SameLine(0, 4f * scale);
+                            using (Dalamud.Interface.Utility.Raii.ImRaii.Disabled(i == cfg.AfterRunCommands.Count - 1))
+                            {
+                                if (ImGui.SmallButton("v##dn"))
+                                {
+                                    (cfg.AfterRunCommands[i + 1], cfg.AfterRunCommands[i]) = (cfg.AfterRunCommands[i], cfg.AfterRunCommands[i + 1]);
+                                    cfg.SaveDebounced();
+                                }
+                            }
+                            ImGui.SameLine(0, 6f * scale);
+                            using (Dalamud.Interface.Utility.Raii.ImRaii.PushColor(ImGuiCol.Text, Styling.AccentRose))
+                            {
+                                if (ImGui.SmallButton("×##del"))
+                                {
+                                    cfg.AfterRunCommands.RemoveAt(i);
+                                    cfg.SaveDebounced();
+                                    ImGui.PopID();
+                                    break;
+                                }
+                            }
+                            ImGui.SameLine(0, 8f * scale);
+                            ImGui.TextUnformatted(cmd);
+
+                            ImGui.PopID();
+                        }
+                    }
+                });
         }
     }
 

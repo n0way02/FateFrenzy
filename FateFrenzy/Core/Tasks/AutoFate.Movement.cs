@@ -581,7 +581,52 @@ public sealed partial class AutoFate
     }
 
     private bool StopConditionMet()
-        => Plugin.Cfg.ActiveMode.IsComplete(new ModeContext { CompletedCount = session.CompletedCount, Zones = zones, Elapsed = session.Elapsed });
+    {
+        if (Plugin.Cfg.ActiveMode.IsComplete(new ModeContext { CompletedCount = session.CompletedCount, Zones = zones, Elapsed = session.Elapsed }))
+            return true;
+        return TerminationConditionMet();
+    }
+
+    private unsafe bool TerminationConditionMet()
+    {
+        var cfg = Plugin.Cfg;
+        if (!cfg.TerminationEnabled) return false;
+
+        if (cfg.StopAtLevelEnabled && Svc.Objects.LocalPlayer is { } lp)
+        {
+            var jobId = (byte)lp.ClassJob.RowId;
+            var level = jobId > 0 ? ClassSwitcher.UnsyncedLevelForJobId(jobId) : lp.Level;
+            if (level >= Math.Clamp(cfg.StopAtLevel, 1, ClassSwitcher.GameMaxLevel))
+            {
+                Diag($"Loop termination: reached target level {level} >= {cfg.StopAtLevel}.");
+                Svc.Chat.Print($"[FateFrenzy] Stopping: reached level {level}.");
+                return true;
+            }
+        }
+
+        if (cfg.StopWhenNoRestedXp)
+        {
+            if (Svc.PlayerState.BaseRestedExperience == 0)
+            {
+                Diag("Loop termination: Rested XP depleted.");
+                Svc.Chat.Print("[FateFrenzy] Stopping: no Rested XP remaining.");
+                return true;
+            }
+        }
+
+        if (cfg.StopWhenInventoryFull)
+        {
+            var im = InventoryManager.Instance();
+            if (im is not null && im->GetEmptySlotsInBag() == 0)
+            {
+                Diag("Loop termination: inventory is full (0 empty slots).");
+                Svc.Chat.Print("[FateFrenzy] Stopping: inventory is full.");
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private bool AdvanceClassQueueIfCapHit()
     {

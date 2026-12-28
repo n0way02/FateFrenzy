@@ -40,7 +40,7 @@ internal static class GoalSummary
     }
 
     private static readonly AfterRunAction[] afterRunOrder =
-        [AfterRunAction.StayLoggedIn, AfterRunAction.ReturnToInn, AfterRunAction.Logout, AfterRunAction.CloseGame];
+        [AfterRunAction.StayLoggedIn, AfterRunAction.ReturnToInn, AfterRunAction.Logout, AfterRunAction.CloseGame, AfterRunAction.ExecuteCommands];
 
     private static void DrawThenRow(Configuration cfg)
     {
@@ -48,35 +48,53 @@ internal static class GoalSummary
         Caption("Then");
         ImGui.SameLine();
         ImGui.SetNextItemWidth(220f * ImGuiHelpers.GlobalScale);
-        using var combo = ImRaii.Combo("##afterrun", AfterRunLabel(cfg.AfterRun));
-        if (!combo) return;
-        foreach (var a in afterRunOrder)
+        using (var combo = ImRaii.Combo("##afterrun", AfterRunLabel(cfg.AfterRun)))
         {
-            if (ImGui.Selectable(AfterRunLabel(a), a == cfg.AfterRun))
+            if (combo)
             {
-                cfg.AfterRun = a;
-                cfg.SaveDebounced();
+                foreach (var a in afterRunOrder)
+                {
+                    if (ImGui.Selectable(AfterRunLabel(a), a == cfg.AfterRun))
+                    {
+                        cfg.AfterRun = a;
+                        cfg.SaveDebounced();
+                    }
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip(AfterRunTooltip(a));
+                }
             }
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(AfterRunTooltip(a));
+        }
+
+        if (cfg.AfterRun == AfterRunAction.ExecuteCommands || cfg.AfterRunExecuteCommands)
+        {
+            ImGui.SameLine(0, 8f * ImGuiHelpers.GlobalScale);
+            if (ImGui.SmallButton($"Edit commands ({cfg.AfterRunCommands.Count})##edit_afterrun_cmds"))
+            {
+                Plugin.Instance.ConfigWindow.SelectTabByName("General");
+                Plugin.Instance.ConfigWindow.IsOpen = true;
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Configure your After-Run slash commands in Settings -> General.");
         }
     }
 
     private static string AfterRunLabel(AfterRunAction a) => a switch
     {
-        AfterRunAction.StayLoggedIn => "Stay where you are",
-        AfterRunAction.ReturnToInn  => "Return to the inn",
-        AfterRunAction.Logout       => "Log out to title",
-        AfterRunAction.CloseGame    => "Close the game",
-        _                           => a.ToString(),
+        AfterRunAction.StayLoggedIn    => "Stay where you are",
+        AfterRunAction.ReturnToInn     => "Return to the inn",
+        AfterRunAction.Logout          => "Log out to title",
+        AfterRunAction.CloseGame       => "Close the game",
+        AfterRunAction.ExecuteCommands => "Execute custom commands",
+        _                              => a.ToString(),
     };
 
     private static string AfterRunTooltip(AfterRunAction a) => a switch
     {
-        AfterRunAction.StayLoggedIn => "Just stop. You're left standing wherever the last FATE ended.",
-        AfterRunAction.ReturnToInn  => "Travel to your Grand Company city and enter the inn room.",
-        AfterRunAction.Logout       => "Log out to the title screen.",
-        AfterRunAction.CloseGame    => "Close FFXIV entirely (via XIVLauncher's /xlkill).",
-        _                           => "",
+        AfterRunAction.StayLoggedIn    => "Just stop. You're left standing wherever the last FATE ended.",
+        AfterRunAction.ReturnToInn     => "Travel to your Grand Company city and enter the inn room.",
+        AfterRunAction.Logout          => "Log out to the title screen.",
+        AfterRunAction.CloseGame       => "Close FFXIV entirely (via XIVLauncher's /xlkill).",
+        AfterRunAction.ExecuteCommands => "Run your configured custom slash commands in order (Settings -> General).",
+        _                              => "",
     };
 
     private static void DrawSelector(Configuration cfg)

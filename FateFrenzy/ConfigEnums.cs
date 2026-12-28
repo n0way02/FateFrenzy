@@ -20,6 +20,7 @@ public enum AfterRunAction
     Logout,
     ReturnToInn,
     CloseGame,
+    ExecuteCommands,
 }
 
 public enum GemstoneSpendMode

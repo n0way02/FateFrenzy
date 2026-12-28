@@ -93,6 +93,15 @@ public sealed class Configuration : IPluginConfiguration
     // What to do once the run's stop condition is met (never fires on manual Stop or a fault).
     public AfterRunAction AfterRun { get; set; } = AfterRunAction.StayLoggedIn;
 
+    // AutoDuty-style Loop Termination & After-Run Slash Commands (all disabled by default).
+    public bool TerminationEnabled { get; set; } = false;
+    public bool StopAtLevelEnabled { get; set; } = false;
+    public int StopAtLevel { get; set; } = 100;
+    public bool StopWhenNoRestedXp { get; set; } = false;
+    public bool StopWhenInventoryFull { get; set; } = false;
+    public bool AfterRunExecuteCommands { get; set; } = false;
+    public List<string> AfterRunCommands { get; set; } = [];
+
     public GemstoneSpendMode SpendMode { get; set; } = GemstoneSpendMode.SpendAll;
     public int SpendGemsAmount { get; set; } = 1000;
     public int BuyQuantityAmount { get; set; } = 10;

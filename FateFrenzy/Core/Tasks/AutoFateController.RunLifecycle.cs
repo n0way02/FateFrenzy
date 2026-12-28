@@ -37,16 +37,40 @@ internal sealed partial class AutoFateController
         s.AfterActionDispatched = true;
 
         var action = Plugin.Cfg.AfterRun;
-        if (action == AfterRunAction.StayLoggedIn)
+        var runCommands = (action == AfterRunAction.ExecuteCommands || Plugin.Cfg.AfterRunExecuteCommands)
+                          && Plugin.Cfg.AfterRunCommands.Count > 0;
+
+        if (action == AfterRunAction.StayLoggedIn && !runCommands)
         {
             Diag("Run completed by stop condition; after-run action = StayLoggedIn (no-op).");
             return;
         }
 
-        Diag($"Run completed by stop condition; starting after-run action {action}.");
+        Diag($"Run completed by stop condition; starting after-run action {action} (runCommands={runCommands}).");
         Phase = AutoPhase.Finishing;
-        AutoCommon task = action == AfterRunAction.ReturnToInn ? new AutoReturnToInn() : new AutoAfterRun(action);
-        RunTask(task, () =>
+
+        if (action == AfterRunAction.ReturnToInn)
+        {
+            RunTask(new AutoReturnToInn(), () =>
+            {
+                if (runCommands)
+                {
+                    RunTask(new AutoAfterRun(AfterRunAction.ExecuteCommands, runCustomCommands: true), () =>
+                    {
+                        Diag("After-run ReturnToInn + custom commands finished.");
+                        Phase = AutoPhase.Idle;
+                    });
+                }
+                else
+                {
+                    Diag($"After-run action {action} finished.");
+                    Phase = AutoPhase.Idle;
+                }
+            });
+            return;
+        }
+
+        RunTask(new AutoAfterRun(action, runCustomCommands: runCommands), () =>
         {
             Diag($"After-run action {action} finished.");
             Phase = AutoPhase.Idle;
