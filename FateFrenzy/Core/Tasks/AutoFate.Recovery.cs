@@ -177,6 +177,12 @@ public sealed partial class AutoFate
 
     private static bool IsPlayerKO() => Svc.Condition[ConditionFlag.Unconscious];
 
+    // Explicit parent -> sequel FATE ID map (language-independent, avoids Location false positives).
+    private static readonly Dictionary<uint, uint> KnownFollowUpIds = new()
+    {
+        [1950] = 1951, // Domo Arigato -> Mr. Roboto (Heritage Found)
+    };
+
     // Fallback map for chain FATEs whose Lumina HasFollowUp flag is false or whose sequel uses a different Location ID.
     private static readonly Dictionary<string, string> KnownFollowUpNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -188,7 +194,11 @@ public sealed partial class AutoFate
         var sheet = Svc.Data.GetExcelSheet<Lumina.Excel.Sheets.Fate>();
         var parent = sheet?.GetRowOrDefault(parentFateId);
         var parentName = parent?.Name.ExtractText() ?? string.Empty;
-        if (parent?.HasFollowUp != true && !KnownFollowUpNames.ContainsKey(parentName)) return;
+        if (parent?.HasFollowUp != true
+            && !KnownFollowUpIds.ContainsKey(parentFateId)
+            && !KnownFollowUpNames.ContainsKey(parentName))
+            return;
+
         if (followUpFateId != parentFateId)
             Diag($"Watching for follow-up to FATE {parentFateId} ({parentName}) for {FollowUpWatchMs / 1000}s");
         followUpFateId = parentFateId;
@@ -204,23 +214,37 @@ public sealed partial class AutoFate
 
         var parentName = row.Value.Name.ExtractText();
         var locationId = row.Value.Location;
+        var hasExplicitSequel = KnownFollowUpIds.TryGetValue(fateId, out var expectedSequelId);
+        var hasNamedSequel = KnownFollowUpNames.TryGetValue(parentName, out var expectedSequelName);
+
         if (PublicEvent.Fates is { } fates)
         {
-            var locationMatch = locationId != 0 &&
-                fates.Any(f => f.Id > fateId && sheet?.GetRowOrDefault(f.Id)?.Location == locationId);
-            var namedMatch = KnownFollowUpNames.TryGetValue(parentName, out var expectedSequel) &&
-                fates.Any(f => string.Equals(sheet?.GetRowOrDefault(f.Id)?.Name.ExtractText(), expectedSequel, StringComparison.OrdinalIgnoreCase));
+            PublicEvent? sequel = null;
 
-            if (locationMatch || namedMatch)
+            if (hasExplicitSequel)
+                sequel = fates.FirstOrDefault(f => f.Id == expectedSequelId);
+
+            if (sequel is null && hasNamedSequel)
+                sequel = fates.FirstOrDefault(f => string.Equals(sheet?.GetRowOrDefault(f.Id)?.Name.ExtractText(), expectedSequelName, StringComparison.OrdinalIgnoreCase));
+
+            // Only fall back to Location matching when we don't know the exact sequel ID/name,
+            // so unrelated FATEs sharing the same sub-area Location never cancel the wait early.
+            if (sequel is null && !hasExplicitSequel && !hasNamedSequel && locationId != 0)
+                sequel = fates.FirstOrDefault(f => f.Id > fateId && sheet?.GetRowOrDefault(f.Id)?.Location == locationId);
+
+            if (sequel is not null)
             {
-                Diag($"Follow-up FATE detected for parent {fateId} ({parentName}); resuming");
+                Diag($"Follow-up FATE {sequel.Id} ({sequel.Name}) detected for parent {fateId} ({parentName}); locking on");
                 followUpFateId = null;
+                if (!FateBlacklist.Contains(Plugin.Cfg, sequel) && !sessionStuckFateIds.Contains(sequel.Id))
+                    returnToFateId = sequel.Id;
                 return false;
             }
         }
 
         if (Environment.TickCount64 >= followUpWatchUntilMs)
         {
+            Diag($"Follow-up watch timed out after {FollowUpWatchMs / 1000}s for parent {fateId} ({parentName}); resuming normal scan");
             followUpFateId = null;
             return false;
         }

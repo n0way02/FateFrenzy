@@ -219,7 +219,11 @@ public sealed partial class AutoFate
 
         // The FATE can end during obstacle-map generation; re-resolve before reading native fields so a
         // freed FateContext* can't NRE (same hazard as the engage loop below, which re-resolves each tick).
-        if (PublicEvent.GetFateById(fateId) is not { } live) return ExitReason.Continue;
+        if (PublicEvent.GetFateById(fateId) is not { } live)
+        {
+            StartFollowUpWatch(fateId);
+            return ExitReason.Continue;
+        }
         fate = live;
         Status = $"Engaging {fate.Name}";
 
