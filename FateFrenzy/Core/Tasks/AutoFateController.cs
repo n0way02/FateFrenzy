@@ -133,6 +133,136 @@ internal sealed partial class AutoFateController
         StartTelemetry(s);
     }
 
+    private static ZoneInfo? ResolveZoneOrDynamic(uint territoryId)
+    {
+        var known = ZoneRegistry.Zones.FirstOrDefault(z => z.TerritoryId == territoryId);
+        if (known is not null) return known;
+
+        var terr = ECommons.DalamudServices.Svc.Data
+            .GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()?
+            .GetRowOrDefault(territoryId);
+        if (terr is null) return null;
+
+        var placeName = terr.Value.PlaceName.ValueNullable?.Name.ExtractText();
+        var aetherytes = ZoneAetherytes.InTerritory(territoryId);
+        var landing = aetherytes.Length > 0 ? aetherytes[0].Position : System.Numerics.Vector3.Zero;
+
+        return new ZoneInfo
+        {
+            TerritoryId = territoryId,
+            Name = string.IsNullOrWhiteSpace(placeName) ? $"Zone #{territoryId}" : placeName,
+            Expansion = ExpansionKind.DT,
+            MinLevel = 1,
+            CentralLanding = landing,
+            Unlocked = true,
+        };
+    }
+
+    /// <summary>
+    /// External IPC entry point: teleports to the target world/zone/instance, engages a specific FATE ID,
+    /// and stops cleanly once it finishes (or despawns). Never modifies saved Configuration.
+    /// </summary>
+    public bool RunSingleFate(uint territoryId, uint fateId, string? worldName = null, int instance = 0)
+    {
+        if (territoryId == 0 || fateId == 0) return false;
+        if (Running)
+        {
+            Diag($"IPC RunSingleFate({territoryId}, {fateId}) rejected: already running.");
+            return false;
+        }
+        if (!ExternalPlugins.AllRequiredInstalled())
+        {
+            Diag($"IPC RunSingleFate({territoryId}, {fateId}) rejected: required plugins missing.");
+            return false;
+        }
+
+        var zoneInfo = ResolveZoneOrDynamic(territoryId);
+        if (zoneInfo is null)
+        {
+            Diag($"IPC RunSingleFate({territoryId}, {fateId}) rejected: unknown territory {territoryId}.");
+            return false;
+        }
+
+        WasStoppedManually = false;
+        PauseReason = PauseReason.None;
+        activeZones = [zoneInfo];
+
+        var s = new AutoFateSession
+        {
+            GemstoneCurrent = GemstoneCatalog.CurrentWalletCount(),
+            IsExternalIpcRun = true,
+            TargetSingleFateId = fateId,
+            TargetWorldOverride = string.IsNullOrWhiteSpace(worldName) ? null : worldName.Trim(),
+            TargetInstanceOverride = Math.Max(0, instance),
+        };
+        s.CaptureStartExp();
+        session = s;
+
+        Diag($"IPC RunSingleFate starting: fate={fateId}, zone={zoneInfo.Name} ({territoryId}), world={s.TargetWorldOverride ?? "current"}, inst={s.TargetInstanceOverride}.");
+
+        _ = ECommons.DalamudServices.Svc.Framework.RunOnFrameworkThread(() =>
+        {
+            ApplyStartingClass();
+            StartFateGrind(0, s);
+            if (ExternalPlugins.IsInstalled(ExternalPlugin.TextAdvance) && !TextAdvanceIPC.IsPluginEnabled())
+                Chat.ExecuteCommand("/at");
+            StartTelemetry(s);
+        });
+        return true;
+    }
+
+    /// <summary>
+    /// External IPC entry point: farms one or more territory IDs up to maxFates (0 = use user's active mode)
+    /// without overwriting the user's saved SelectedZones.
+    /// </summary>
+    public bool RunExternalZones(uint[]? territoryIds, int maxFates = 0)
+    {
+        if (territoryIds is null || territoryIds.Length == 0) return false;
+        if (Running)
+        {
+            Diag("IPC StartZones rejected: already running.");
+            return false;
+        }
+        if (!ExternalPlugins.AllRequiredInstalled())
+        {
+            Diag("IPC StartZones rejected: required plugins missing.");
+            return false;
+        }
+
+        var resolved = new List<ZoneInfo>(territoryIds.Length);
+        foreach (var tid in territoryIds.Distinct())
+        {
+            var z = ResolveZoneOrDynamic(tid);
+            if (z is not null) resolved.Add(z);
+        }
+        if (resolved.Count == 0) return false;
+
+        WasStoppedManually = false;
+        PauseReason = PauseReason.None;
+        activeZones = resolved;
+
+        var s = new AutoFateSession
+        {
+            GemstoneCurrent = GemstoneCatalog.CurrentWalletCount(),
+            IsExternalIpcRun = true,
+            MaxFatesOverride = maxFates > 0 ? maxFates : null,
+        };
+        s.CaptureStartExp();
+        session = s;
+
+        Diag($"IPC StartZones starting: {resolved.Count} zone(s), maxFates={(maxFates > 0 ? maxFates.ToString() : "mode-default")}.");
+
+        _ = ECommons.DalamudServices.Svc.Framework.RunOnFrameworkThread(() =>
+        {
+            ApplyStartingClass();
+            StartFateGrind(0, s);
+            if (ExternalPlugins.IsInstalled(ExternalPlugin.TextAdvance) && !TextAdvanceIPC.IsPluginEnabled())
+                Chat.ExecuteCommand("/at");
+            StartTelemetry(s);
+        });
+        return true;
+    }
+
     private static void ApplyStartingClass()
     {
         var cfg = Plugin.Cfg;

@@ -125,6 +125,7 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
         Engaging,             // CurrentFate is set; fight until it ends or we KO.
         WaitingForFates,      // No eligible FATE; idle-scan with optional zone swap.
         FollowLeaderSync,     // FATE Together: match Leader's World, Zone, and Instance.
+        ExternalSync,         // External IPC run: match requested World / Instance before engaging.
         ChangeInstance,       // Switch instances when current is empty.
         BuyGysahlGreens,      // Teleport to Limsa and purchase Gysahl Greens.
     }
@@ -265,6 +266,10 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
 
                 case GrindState.FollowLeaderSync:
                     await DoFollowLeaderSync();
+                    break;
+
+                case GrindState.ExternalSync:
+                    await DoExternalSync();
                     break;
 
                 case GrindState.ChangeInstance:
@@ -492,8 +497,36 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
             return GrindState.AllDone;
         }
 
+        if (session.IsExternalIpcRun && NeedsExternalWorldOrInstanceSync())
+            return GrindState.ExternalSync;
+
         if (Svc.ClientState.TerritoryType != zone.TerritoryId)
             return GrindState.WrongZone;
+
+        // External IPC single-FATE mode: lock strictly onto the requested FATE ID and stop once done or despawned.
+        if (session.TargetSingleFateId is { } singleFateId)
+        {
+            if (session.SingleFateZoneArrivedMs == 0)
+                session.SingleFateZoneArrivedMs = Environment.TickCount64;
+
+            if (PublicEvent.CurrentFate is { State: FateState.Running } curSingle && curSingle.Id == singleFateId && abandonedFateId != curSingle.Id)
+                return GrindState.Engaging;
+
+            if (PublicEvent.GetFateById(singleFateId) is not null)
+                return GrindState.BetweenFates;
+
+            // Give the client up to 12s after arriving in the zone for FATE data to populate; if still absent, finish cleanly.
+            if (Environment.TickCount64 - session.SingleFateZoneArrivedMs >= 12_000)
+            {
+                Status = $"Target FATE #{singleFateId} no longer active";
+                Diag($"IPC RunSingleFate: FATE {singleFateId} not found in {zone.Name} after 12s; finishing cleanly.");
+                session.CompletedByStopCondition = true;
+                return GrindState.AllDone;
+            }
+
+            Status = $"Waiting for target FATE #{singleFateId}...";
+            return GrindState.Idle;
+        }
 
         // Only a Running CurrentFate means "fight it". A completed fate lingers non-Running for a
         // frame; routing that to Engaging (which returns instantly) would spin and freeze the game.
@@ -827,6 +860,80 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
         {
             waitForExpiryFateId = fateId;
             waitForExpiryStartedAtMs = Environment.TickCount64;
+        }
+    }
+
+    private bool NeedsExternalWorldOrInstanceSync()
+    {
+        if (!string.IsNullOrWhiteSpace(session.TargetWorldOverride))
+        {
+            var curWorld = GetCurrentWorldName();
+            if (!string.IsNullOrEmpty(curWorld) && !curWorld.Equals(session.TargetWorldOverride, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        if (session.TargetInstanceOverride > 0
+            && Svc.ClientState.TerritoryType == zone.TerritoryId
+            && Svc.ClientState.Instance > 0
+            && Svc.ClientState.Instance != (uint)session.TargetInstanceOverride)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private async Task DoExternalSync()
+    {
+        if (!string.IsNullOrWhiteSpace(session.TargetWorldOverride))
+        {
+            var curWorld = GetCurrentWorldName();
+            if (!string.IsNullOrEmpty(curWorld) && !curWorld.Equals(session.TargetWorldOverride, StringComparison.OrdinalIgnoreCase))
+            {
+                var targetWorld = session.TargetWorldOverride;
+                Status = $"Traveling to {targetWorld} (IPC)";
+                Diag($"IPC ExternalSync: traveling to world {targetWorld} via Lifestream.");
+                await LeavePartyBeforeWorldTravel("ipc-world-travel");
+                await PrepareForTeleport("ipc-world-travel");
+                if (CancelToken.IsCancellationRequested) return;
+
+                Chat.ExecuteCommand($"/li {targetWorld}");
+                await DelayMs(2500);
+
+                var start = Environment.TickCount64;
+                while (LifestreamIPC.IsBusy() && Environment.TickCount64 - start < 60_000 && !CancelToken.IsCancellationRequested)
+                    await DelayMs(1000);
+                while ((Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51])
+                       && Environment.TickCount64 - start < 60_000 && !CancelToken.IsCancellationRequested)
+                    await DelayMs(1000);
+
+                await DelayMs(1500);
+                session.SingleFateZoneArrivedMs = 0;
+                return;
+            }
+        }
+
+        if (session.TargetInstanceOverride > 0
+            && Svc.ClientState.TerritoryType == zone.TerritoryId
+            && Svc.ClientState.Instance > 0
+            && Svc.ClientState.Instance != (uint)session.TargetInstanceOverride)
+        {
+            var targetInst = session.TargetInstanceOverride;
+            Status = $"Switching to instance {targetInst} (IPC)";
+            Diag($"IPC ExternalSync: switching to instance {targetInst} via /li {targetInst}.");
+            await PrepareForTeleport("ipc-instance-change", dismountRequired: true);
+            if (CancelToken.IsCancellationRequested) return;
+
+            Chat.ExecuteCommand($"/li {targetInst}");
+            await DelayMs(2000);
+
+            var start = Environment.TickCount64;
+            while ((LifestreamIPC.IsBusy() || Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51])
+                   && Environment.TickCount64 - start < 45_000 && !CancelToken.IsCancellationRequested)
+                await DelayMs(500);
+
+            await DelayMs(1500);
+            session.SingleFateZoneArrivedMs = 0;
         }
     }
 

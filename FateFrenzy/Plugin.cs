@@ -41,6 +41,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly AutoLoginWatcher autoLoginWatcher;
     private readonly FateFrenzy.Core.External.RemoteControlService remoteControlService;
     internal FateFrenzy.Core.Together.FateTogetherService Together { get; }
+    internal FateFrenzy.Core.Ipc.FateFrenzyIpcProvider IpcProvider { get; }
 
     private readonly MainWindow mainWindow;
     private readonly ConfigWindow configWindow;
@@ -77,6 +78,7 @@ public sealed class Plugin : IDalamudPlugin
         autoLoginWatcher = new AutoLoginWatcher();
         remoteControlService = new FateFrenzy.Core.External.RemoteControlService();
         Together = new FateFrenzy.Core.Together.FateTogetherService();
+        IpcProvider = new FateFrenzy.Core.Ipc.FateFrenzyIpcProvider();
 
         mainWindow = new MainWindow(this);
         configWindow = new ConfigWindow(this);
@@ -155,6 +157,7 @@ public sealed class Plugin : IDalamudPlugin
         autoLoginWatcher.Dispose();
         remoteControlService.Dispose();
         Together.Dispose();
+        IpcProvider.Dispose();
 
         CLibMain.Dispose();
         ECommonsMain.Dispose();

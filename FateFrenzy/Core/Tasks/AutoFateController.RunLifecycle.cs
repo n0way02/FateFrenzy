@@ -27,7 +27,15 @@ internal sealed partial class AutoFateController
 
         FinalizeRun(s);
         Phase = AutoPhase.Idle;
-        MaybeRunAfterAction(s);
+
+        if (s is not null)
+        {
+            var reason = s.CompletedByStopCondition ? "GoalReached" : (WasStoppedManually ? "Stopped" : "Ended");
+            Plugin.Instance.IpcProvider?.NotifyRunFinished(s.CompletedByStopCondition, reason);
+        }
+
+        if (s is null || !s.IsExternalIpcRun)
+            MaybeRunAfterAction(s);
     }
 
     // After-action gates: s must be the live session and have ended via stop condition (not manual Stop or fault).

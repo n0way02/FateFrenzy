@@ -34,7 +34,17 @@ public sealed partial class AutoFate
 
         PublicEvent? fate = null;
         var together = Plugin.Instance.Together;
-        if (together.ShouldFollowLeader)
+        if (session.TargetSingleFateId is { } singleTargetId)
+        {
+            fate = PublicEvent.GetFateById(singleTargetId);
+            if (fate is null)
+            {
+                await DelayMs(400);
+                return ExitReason.Continue;
+            }
+            Diag($"IPC RunSingleFate: targeting FATE {fate.Id} ({fate.Name}).");
+        }
+        else if (together.ShouldFollowLeader)
         {
             var leaderSnap = together.Leader;
             if (leaderSnap is null || leaderSnap.InMaintenance)
@@ -354,6 +364,7 @@ public sealed partial class AutoFate
             await SettleGemstoneReward();
             session.UpdateExp();
             Diag($"FATE {fateId} done (session total: {session.CompletedCount}, wallet {session.GemstoneCurrent}g)");
+            Plugin.Instance.IpcProvider?.NotifyFateCompleted(fateId, zone.TerritoryId);
             StartFollowUpWatch(fateId);
 
             if (AdvanceClassQueueIfCapHit()) return ExitReason.Quit;

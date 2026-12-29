@@ -586,6 +586,10 @@ public sealed partial class AutoFate
 
     private bool StopConditionMet()
     {
+        if (session.TargetSingleFateId is not null)
+            return session.CompletedCount >= 1;
+        if (session.MaxFatesOverride is > 0)
+            return session.CompletedCount >= session.MaxFatesOverride.Value;
         if (Plugin.Cfg.ActiveMode.IsComplete(new ModeContext { CompletedCount = session.CompletedCount, Zones = zones, Elapsed = session.Elapsed }))
             return true;
         return TerminationConditionMet();

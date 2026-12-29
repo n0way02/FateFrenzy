@@ -32,6 +32,14 @@ public sealed class AutoFateSession
     public bool CompletedByStopCondition;
     public bool AfterActionDispatched;
 
+    // External IPC run overrides (in-memory only; never mutates saved Configuration).
+    public bool IsExternalIpcRun;
+    public uint? TargetSingleFateId;
+    public string? TargetWorldOverride;
+    public int TargetInstanceOverride;
+    public int? MaxFatesOverride;
+    public long SingleFateZoneArrivedMs;
+
     public void CaptureStartExp()
     {
         if (Core.Game.Player.ExpReader.Read() is not { } s) return;
