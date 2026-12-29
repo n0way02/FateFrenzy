@@ -208,66 +208,123 @@ public abstract partial class AutoCommon
             await DelayMs(600);
         }
 
-        var issued = CastDirectTeleport(aetheryteId);
-        if (!issued)
+        // Telepo->Teleport() still returns true even when FFXIV prints "Another teleport is already underway."
+        // Listen briefly to chat during the cast-start window so we detect that error immediately and never
+        // pile a duplicate clib fallback teleport on top of it.
+        var sawAlreadyUnderway = false;
+        void OnTeleportChat(Dalamud.Game.Chat.IHandleableChatMessage chat)
         {
-            lastDirectTeleportRejected = true;
-            Diag($"{scope}: direct Telepo({aetheryteId}) returned false ({ConditionTag()}) — teleport likely already underway");
-            return false;
+            var text = chat.Message.TextValue;
+            if (string.IsNullOrEmpty(text)) return;
+            if (text.Contains("already underway", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("déjà en cours", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("wird bereits ausgeführt", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("テレポを実行中", StringComparison.Ordinal))
+            {
+                sawAlreadyUnderway = true;
+            }
         }
 
-        Diag($"{scope}: cast direct mid-air Teleport to aetheryte #{aetheryteId} ({ConditionTag()})");
-
-        // Wait up to 3.5s for cast or zoning to begin. If an Aetheryte Ticket confirmation dialog pops up,
-        // give user addons (e.g. YesAlready) 1s to handle it, then confirm automatically so Telepo never jams.
-        var castWaitEnd = Environment.TickCount64 + 3_500;
-        var ticketSeenAt = 0L;
-        var started = false;
-        while (Environment.TickCount64 < castWaitEnd && !CancelToken.IsCancellationRequested)
+        Svc.Chat.ChatMessage += OnTeleportChat;
+        try
         {
-            if (Svc.Condition[ConditionFlag.Casting]
-                || Svc.Condition[ConditionFlag.Casting87]
-                || Svc.Condition[ConditionFlag.BetweenAreas]
-                || Svc.Condition[ConditionFlag.BetweenAreas51]
-                || (!allowSameZone && Svc.ClientState.TerritoryType == targetTerritoryId))
+            var issued = CastDirectTeleport(aetheryteId);
+            if (!issued)
             {
-                started = true;
-                break;
+                lastDirectTeleportRejected = true;
+                Diag($"{scope}: direct Telepo({aetheryteId}) returned false ({ConditionTag()}) — teleport likely already underway");
+                return false;
             }
 
-            if (IsAetheryteTicketYesnoOpen())
+            Diag($"{scope}: cast direct mid-air Teleport to aetheryte #{aetheryteId} ({ConditionTag()})");
+
+            // Wait up to 3.5s for cast or zoning to begin. If an Aetheryte Ticket confirmation dialog pops up,
+            // give user addons (e.g. YesAlready) 1s to handle it, then confirm automatically so Telepo never jams.
+            var castWaitEnd = Environment.TickCount64 + 3_500;
+            var ticketSeenAt = 0L;
+            var started = false;
+            while (Environment.TickCount64 < castWaitEnd && !CancelToken.IsCancellationRequested)
             {
-                if (ticketSeenAt == 0)
+                if (sawAlreadyUnderway)
                 {
-                    ticketSeenAt = Environment.TickCount64;
+                    lastDirectTeleportRejected = true;
+                    Diag($"{scope}: detected 'Another teleport is already underway' in chat ({ConditionTag()})");
+                    return false;
                 }
-                else if (Environment.TickCount64 - ticketSeenAt >= 1_000)
-                {
-                    Diag($"{scope}: confirming Aetheryte Ticket SelectYesno prompt.");
-                    TryConfirmReturnYesno();
-                    ticketSeenAt = Environment.TickCount64 + 2_000;
-                    castWaitEnd = Environment.TickCount64 + 3_500;
-                }
-            }
 
-            await DelayMs(100);
-        }
-
-        if (!started)
-        {
-            Diag($"{scope}: direct Telepo({aetheryteId}) did not begin casting ({ConditionTag()})");
-            return false;
-        }
-
-        // Wait for cast + area transition to complete
-        var doneDeadline = Environment.TickCount64 + 35_000;
-        while (Environment.TickCount64 < doneDeadline && !CancelToken.IsCancellationRequested)
-        {
-            var busy = Svc.Condition[ConditionFlag.Casting]
+                if (Svc.Condition[ConditionFlag.Casting]
                     || Svc.Condition[ConditionFlag.Casting87]
                     || Svc.Condition[ConditionFlag.BetweenAreas]
-                    || Svc.Condition[ConditionFlag.BetweenAreas51];
-            if (!busy) break;
+                    || Svc.Condition[ConditionFlag.BetweenAreas51]
+                    || (!allowSameZone && Svc.ClientState.TerritoryType == targetTerritoryId))
+                {
+                    started = true;
+                    break;
+                }
+
+                if (IsAetheryteTicketYesnoOpen())
+                {
+                    if (ticketSeenAt == 0)
+                    {
+                        ticketSeenAt = Environment.TickCount64;
+                    }
+                    else if (Environment.TickCount64 - ticketSeenAt >= 1_000)
+                    {
+                        Diag($"{scope}: confirming Aetheryte Ticket SelectYesno prompt.");
+                        TryConfirmReturnYesno();
+                        ticketSeenAt = Environment.TickCount64 + 2_000;
+                        castWaitEnd = Environment.TickCount64 + 3_500;
+                    }
+                }
+
+                await DelayMs(100);
+            }
+
+            if (!started)
+            {
+                Diag($"{scope}: direct Telepo({aetheryteId}) did not begin casting ({ConditionTag()})");
+                return false;
+            }
+        }
+        finally
+        {
+            Svc.Chat.ChatMessage -= OnTeleportChat;
+        }
+
+        // Phase 1: Wait for the teleport cast bar itself to finish (or zoning to begin).
+        var castDoneDeadline = Environment.TickCount64 + 15_000;
+        while (Environment.TickCount64 < castDoneDeadline && !CancelToken.IsCancellationRequested)
+        {
+            if (!Svc.Condition[ConditionFlag.Casting] && !Svc.Condition[ConditionFlag.Casting87])
+                break;
+            await DelayMs(150);
+        }
+
+        // Phase 2: Post-cast gap! After Casting clears, FFXIV plays the white flash / consumes Aetheryte Ticket
+        // and waits for the server zone-change packet (~1-3s) BEFORE BetweenAreas turns true. Waiting up to 6s
+        // here prevents returning false prematurely and firing a duplicate clib teleport mid-transition!
+        var transitionStartDeadline = Environment.TickCount64 + 6_000;
+        while (Environment.TickCount64 < transitionStartDeadline && !CancelToken.IsCancellationRequested)
+        {
+            if (Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51])
+                break;
+            if (!allowSameZone && Svc.ClientState.TerritoryType == targetTerritoryId)
+                break;
+            if (allowSameZone && Svc.Objects.LocalPlayer is { } lp)
+            {
+                if (Vector3.Distance(lp.Position, aetherytePos) <= 40f
+                    || (beforePos is not null && Vector3.Distance(lp.Position, beforePos.Value) >= 25f))
+                    break;
+            }
+            await DelayMs(150);
+        }
+
+        // Phase 3: Wait for the area transition (loading screen) to finish completely.
+        var zoneDoneDeadline = Environment.TickCount64 + 30_000;
+        while (Environment.TickCount64 < zoneDoneDeadline && !CancelToken.IsCancellationRequested)
+        {
+            if (!Svc.Condition[ConditionFlag.BetweenAreas] && !Svc.Condition[ConditionFlag.BetweenAreas51])
+                break;
             await DelayMs(200);
         }
 
@@ -287,6 +344,7 @@ public abstract partial class AutoCommon
     {
         var telepo = Telepo.Instance();
         if (telepo is null) return false;
+        telepo->UpdateAetheryteList();
         return telepo->Teleport(aetheryteId, 0);
     }
 
