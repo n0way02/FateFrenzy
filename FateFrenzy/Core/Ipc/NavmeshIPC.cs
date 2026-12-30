@@ -100,8 +100,11 @@ internal sealed class NavmeshIPC
             try
             {
                 var status = mtrGetMeshStatus.InvokeFunc();
+                // Once Ground and Flight are ready, the zone is fully playable even if Jumps/Drops
+                // are still building in the background!
+                if (status.GroundReady && status.FlightReady) return true;
+                if (status.GroundReady && !status.IsBuilding) return true;
                 if (status.IsBuilding) return false;
-                if (status.GroundReady) return true;
             }
             catch (Exception ex) { Svc.Log.Warning(ex, "[NavmeshIPC] MappingTheRealm.GetMeshStatus failed"); }
         }
@@ -114,7 +117,7 @@ internal sealed class NavmeshIPC
         return IpcGate.Invoke(navIsReady.HasFunction, navIsReady.InvokeFunc, true, "[NavmeshIPC] IsReady failed");
     }
 
-    // 0..1 while a build is in progress; -1 when idle/complete. User-facing progress hint only.
+    // 0..1 while a build is in progress; -1 when idle/complete (or indeterminate). User-facing progress hint only.
     public float BuildProgress()
     {
         if (mtrGetMeshStatus.HasFunction)
@@ -122,7 +125,9 @@ internal sealed class NavmeshIPC
             try
             {
                 var status = mtrGetMeshStatus.InvokeFunc();
-                return status.IsBuilding ? status.Progress : BuildIdle;
+                if (status.GroundReady && status.FlightReady) return BuildIdle;
+                if (!status.IsBuilding) return BuildIdle;
+                return status.Progress > 0.001f ? status.Progress : BuildIdle;
             }
             catch (Exception ex) { Svc.Log.Warning(ex, "[NavmeshIPC] MappingTheRealm.GetMeshStatus(progress) failed"); }
         }
