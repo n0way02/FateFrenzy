@@ -306,6 +306,10 @@ public sealed class ConfigWindow : Window, IDisposable
             UrlActions.OpenInBrowser("https://n0wayplugins.discloud.app/tracker");
         Styling.VSpace(3f);
 
+        if (DrawLinkPill(FontAwesomeIcon.Comments, "Discord (Frenzy Plugins)", new Vector4(0.35f, 0.40f, 0.95f, 1f)))
+            UrlActions.OpenInBrowser("https://discord.gg/GPPtXCNzDT");
+        Styling.VSpace(3f);
+
         if (DrawLinkPill(FontAwesomeIcon.Heart, "Support on Ko-fi", Styling.AccentRose))
             UrlActions.OpenInBrowser("https://ko-fi.com/n0way02");
         Styling.VSpace(3f);
