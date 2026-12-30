@@ -33,12 +33,35 @@ public sealed class ChangelogWindow : Window, IDisposable
     private static readonly ReleaseEntry[] Releases =
     [
         new(
+            Version: "1.9.1.4",
+            TitleEn: "FATE Together Leader Stability & Official Discord!",
+            TitlePt: "Estabilidade do Líder no FATE Together & Discord Oficial!",
+            DateEn: "Dec 30, 2026",
+            DatePt: "30 Dez, 2026",
+            IsNew: true,
+            Categories:
+            [
+                new("🤝", "FATE Together — Leader Heartbeat & Auto-Reconnect", "FATE Together — Heartbeat do Líder & Reconexão Automática", new Vector4(0.16f, 0.56f, 0.42f, 0.55f),
+                    [
+                        "FIXED LEADER DROPPING SIGNAL: Leader now caches identity/zone and keeps sending heartbeats during loading screens, teleports, world travel, and heavy navmesh builds.",
+                        "NON-BLOCKING AUTO-INVITE: Party auto-invites now run asynchronously so they can never stall the Leader's sync heartbeat.",
+                        "AUTO-RECONNECT: Automatically rejoins the room if a brief server hiccup occurs, and server stale timeout increased from 18s to 45s.",
+                        "OFFICIAL DISCORD: Added direct link to the Frenzy Plugins Discord community (discord.gg/GPPtXCNzDT) in the sidebar.",
+                    ],
+                    [
+                        "CORRIGIDO LÍDER PERDENDO SINAL: O Líder agora mantém identidade/zona em cache e continua enviando heartbeat durante telas de loading, TPs, troca de mundo e builds pesados de navmesh.",
+                        "AUTO-INVITE ASSÍNCRONO: Os convites automáticos de party agora rodam em segundo plano sem jamais travar o heartbeat do Líder.",
+                        "RECONEXÃO AUTOMÁTICA: Reconecta automaticamente à sala em caso de oscilação momentânea do servidor, e timeout de sinal subiu de 18s para 45s.",
+                        "DISCORD OFICIAL: Adicionado botão direto para o Discord oficial Frenzy Plugins (discord.gg/GPPtXCNzDT) na barra lateral.",
+                    ]),
+            ]),
+        new(
             Version: "1.9.1.0",
             TitleEn: "IMPORTANT: Switch from vnavmesh to MappingTheRealm + BossMod & Wrath Combo!",
             TitlePt: "IMPORTANTE: Troque o vnavmesh pelo MappingTheRealm + BossMod & Wrath Combo!",
             DateEn: "Dec 30, 2026",
             DatePt: "30 Dez, 2026",
-            IsNew: true,
+            IsNew: false,
             Categories:
             [
                 new("⚠", "IMPORTANT: vnavmesh Discontinued — Migrate to MappingTheRealm!", "IMPORTANTE: vnavmesh Descontinuado — Migre para o MappingTheRealm!", new Vector4(0.76f, 0.22f, 0.14f, 0.62f),

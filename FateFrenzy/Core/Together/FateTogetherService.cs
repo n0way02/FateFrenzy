@@ -80,6 +80,18 @@ internal sealed class FateTogetherService : IDisposable
     private readonly object stateLock = new();
     private readonly Dictionary<string, long> lastInviteSentMs = new(StringComparer.OrdinalIgnoreCase);
 
+    private string lastKnownPlayerName = "";
+    private string lastKnownHomeWorld = "";
+    private string lastKnownCurrentWorld = "";
+    private ushort lastKnownHomeWorldId;
+    private string lastKnownContentId = "0";
+    private uint lastKnownTerritoryId;
+    private string lastKnownZoneName = "";
+    private uint lastKnownInstance;
+    private int autoInviteInFlight;
+    private long lastSyncErrorLogMs;
+    private long lastAutoRejoinAttemptMs;
+
     private bool isConnected;
     private bool isPendingApproval;
     private bool isLeader;
@@ -436,6 +448,8 @@ internal sealed class FateTogetherService : IDisposable
         catch { }
     }
 
+    private static float SafeFloat(float v) => float.IsFinite(v) ? v : 0f;
+
     private async Task SyncLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -454,52 +468,148 @@ internal sealed class FateTogetherService : IDisposable
                 string? homeWorld = null;
                 string? currentWorld = null;
 
-                await Svc.Framework.RunOnFrameworkThread(() =>
+                // Never let a busy game frame (e.g. navmesh build or heavy loading screen) stall the heartbeat!
+                var frameTask = Svc.Framework.RunOnFrameworkThread(() =>
                 {
                     var lp = Svc.Objects.LocalPlayer;
-                    if (lp is null) return;
-
-                    playerName = lp.Name.TextValue;
-                    homeWorld = lp.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
-                    currentWorld = lp.CurrentWorld.ValueNullable?.Name.ExtractText() ?? homeWorld;
-                    if (string.IsNullOrWhiteSpace(playerName) || string.IsNullOrWhiteSpace(homeWorld)) return;
-
                     var ctrl = Plugin.Instance.Controller;
                     var phase = ctrl.Phase;
+                    var isRunning = ctrl.Running && !ctrl.Paused;
                     var inMaintenance = phase is AutoPhase.Trading or AutoPhase.Repairing;
-                    var tid = Svc.ClientState.TerritoryType;
-                    var zoneName = Svc.Data.GetExcelSheet<TerritoryType>()?.GetRowOrDefault(tid)?.PlaceName.ValueNullable?.Name.ExtractText() ?? "";
-                    var curFate = PublicEvent.CurrentFate;
-                    var fateId = curFate is { State: FFXIVClientStructs.FFXIV.Client.Game.Fate.FateState.Running } ? curFate.Id : CurrentTargetFateId;
-                    var fateName = curFate is { State: FFXIVClientStructs.FFXIV.Client.Game.Fate.FateState.Running } ? curFate.Name : CurrentTargetFateName;
-                    var fatePos = curFate is { State: FFXIVClientStructs.FFXIV.Client.Game.Fate.FateState.Running } ? curFate.Position : CurrentTargetFatePos;
 
-                    statePayload = new
+                    if (lp is not null)
                     {
-                        currentWorld,
-                        targetWorld = PendingTargetWorld,
-                        homeWorldId = lp.HomeWorld.RowId,
-                        contentId = Svc.PlayerState.ContentId.ToString(),
-                        territoryId = tid,
-                        zoneName,
-                        instanceNumber = Svc.ClientState.Instance,
-                        fateId,
-                        fateName,
-                        fateX = fatePos.X,
-                        fateY = fatePos.Y,
-                        fateZ = fatePos.Z,
-                        scheduledStartAtMs = ScheduledStartAtMs,
-                        phase = phase.ToString(),
-                        isRunning = ctrl.Running && !ctrl.Paused,
-                        isKO = Svc.Condition[ConditionFlag.Unconscious] || lp.CurrentHp == 0,
-                        inMaintenance,
-                        inParty = Svc.Party.Length > 1,
-                        preferLeader = cfg.TogetherPreferLeader,
-                        requireApproval = cfg.TogetherRequireApproval,
-                        humanizeCityId = phase == AutoPhase.Humanizing ? ActiveHumanizeCityId : 0u,
-                        humanizeUntilTs = phase == AutoPhase.Humanizing ? ActiveHumanizeUntilTs : 0L,
-                    };
+                        var name = lp.Name.TextValue;
+                        var hw = lp.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
+                        var cw = lp.CurrentWorld.ValueNullable?.Name.ExtractText() ?? hw;
+                        if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(hw))
+                        {
+                            lastKnownPlayerName = name;
+                            lastKnownHomeWorld = hw;
+                            lastKnownCurrentWorld = cw;
+                            lastKnownHomeWorldId = (ushort)lp.HomeWorld.RowId;
+                            lastKnownContentId = Svc.PlayerState.ContentId.ToString();
+                        }
+
+                        var tid = Svc.ClientState.TerritoryType;
+                        var zoneName = Svc.Data.GetExcelSheet<TerritoryType>()?.GetRowOrDefault(tid)?.PlaceName.ValueNullable?.Name.ExtractText() ?? "";
+                        lastKnownTerritoryId = tid;
+                        lastKnownZoneName = zoneName;
+                        lastKnownInstance = Svc.ClientState.Instance;
+
+                        var curFate = PublicEvent.CurrentFate;
+                        var fateId = curFate is { State: FFXIVClientStructs.FFXIV.Client.Game.Fate.FateState.Running } ? curFate.Id : CurrentTargetFateId;
+                        var fateName = curFate is { State: FFXIVClientStructs.FFXIV.Client.Game.Fate.FateState.Running } ? curFate.Name : CurrentTargetFateName;
+                        var fatePos = curFate is { State: FFXIVClientStructs.FFXIV.Client.Game.Fate.FateState.Running } ? curFate.Position : CurrentTargetFatePos;
+
+                        playerName = lastKnownPlayerName;
+                        homeWorld = lastKnownHomeWorld;
+                        currentWorld = lastKnownCurrentWorld;
+
+                        statePayload = new
+                        {
+                            currentWorld,
+                            targetWorld = PendingTargetWorld,
+                            homeWorldId = lastKnownHomeWorldId,
+                            contentId = lastKnownContentId,
+                            territoryId = tid,
+                            zoneName,
+                            instanceNumber = lastKnownInstance,
+                            fateId,
+                            fateName,
+                            fateX = SafeFloat(fatePos.X),
+                            fateY = SafeFloat(fatePos.Y),
+                            fateZ = SafeFloat(fatePos.Z),
+                            scheduledStartAtMs = ScheduledStartAtMs,
+                            phase = phase.ToString(),
+                            isRunning,
+                            isKO = Svc.Condition[ConditionFlag.Unconscious] || lp.CurrentHp == 0,
+                            inMaintenance,
+                            inParty = Svc.Party.Length > 1,
+                            preferLeader = cfg.TogetherPreferLeader,
+                            requireApproval = cfg.TogetherRequireApproval,
+                            humanizeCityId = phase == AutoPhase.Humanizing ? ActiveHumanizeCityId : 0u,
+                            humanizeUntilTs = phase == AutoPhase.Humanizing ? ActiveHumanizeUntilTs : 0L,
+                        };
+                    }
+                    else if (!string.IsNullOrWhiteSpace(lastKnownPlayerName) && !string.IsNullOrWhiteSpace(lastKnownHomeWorld))
+                    {
+                        // During teleports, zone loads, or world travel, LocalPlayer is temporarily null.
+                        // Keep sending a heartbeat with our last known identity so the server NEVER marks the Leader offline!
+                        playerName = lastKnownPlayerName;
+                        homeWorld = lastKnownHomeWorld;
+                        currentWorld = lastKnownCurrentWorld;
+
+                        statePayload = new
+                        {
+                            currentWorld,
+                            targetWorld = PendingTargetWorld,
+                            homeWorldId = lastKnownHomeWorldId,
+                            contentId = lastKnownContentId,
+                            territoryId = lastKnownTerritoryId,
+                            zoneName = lastKnownZoneName,
+                            instanceNumber = lastKnownInstance,
+                            fateId = CurrentTargetFateId,
+                            fateName = CurrentTargetFateName,
+                            fateX = SafeFloat(CurrentTargetFatePos.X),
+                            fateY = SafeFloat(CurrentTargetFatePos.Y),
+                            fateZ = SafeFloat(CurrentTargetFatePos.Z),
+                            scheduledStartAtMs = ScheduledStartAtMs,
+                            phase = "Loading",
+                            isRunning,
+                            isKO = false,
+                            inMaintenance,
+                            inParty = Svc.Party.Length > 1,
+                            preferLeader = cfg.TogetherPreferLeader,
+                            requireApproval = cfg.TogetherRequireApproval,
+                            humanizeCityId = 0u,
+                            humanizeUntilTs = 0L,
+                        };
+                    }
                 });
+
+                var completed = await Task.WhenAny(frameTask, Task.Delay(1500, ct));
+                if (completed != frameTask)
+                {
+                    // Game frame is stalled (e.g. heavy zone load / navmesh build) — still send cached heartbeat!
+                    if (!string.IsNullOrWhiteSpace(lastKnownPlayerName) && !string.IsNullOrWhiteSpace(lastKnownHomeWorld))
+                    {
+                        var ctrl = Plugin.Instance.Controller;
+                        playerName = lastKnownPlayerName;
+                        homeWorld = lastKnownHomeWorld;
+                        currentWorld = lastKnownCurrentWorld;
+                        statePayload = new
+                        {
+                            currentWorld,
+                            targetWorld = PendingTargetWorld,
+                            homeWorldId = lastKnownHomeWorldId,
+                            contentId = lastKnownContentId,
+                            territoryId = lastKnownTerritoryId,
+                            zoneName = lastKnownZoneName,
+                            instanceNumber = lastKnownInstance,
+                            fateId = CurrentTargetFateId,
+                            fateName = CurrentTargetFateName,
+                            fateX = SafeFloat(CurrentTargetFatePos.X),
+                            fateY = SafeFloat(CurrentTargetFatePos.Y),
+                            fateZ = SafeFloat(CurrentTargetFatePos.Z),
+                            scheduledStartAtMs = ScheduledStartAtMs,
+                            phase = "Loading",
+                            isRunning = ctrl.Running && !ctrl.Paused,
+                            isKO = false,
+                            inMaintenance = ctrl.Phase is AutoPhase.Trading or AutoPhase.Repairing,
+                            inParty = false,
+                            preferLeader = cfg.TogetherPreferLeader,
+                            requireApproval = cfg.TogetherRequireApproval,
+                            humanizeCityId = 0u,
+                            humanizeUntilTs = 0L,
+                        };
+                    }
+                }
+                else
+                {
+                    // Observe any exception from frameTask safely
+                    await frameTask;
+                }
 
                 if (statePayload is null || string.IsNullOrWhiteSpace(playerName) || string.IsNullOrWhiteSpace(homeWorld))
                     continue;
@@ -513,7 +623,8 @@ internal sealed class FateTogetherService : IDisposable
                     state = statePayload,
                 }, ct);
 
-                if (resp is null) continue;
+                if (string.IsNullOrWhiteSpace(resp) || resp.TrimStart()[0] != '{')
+                    continue;
 
                 using var doc = JsonDocument.Parse(resp);
                 var root = doc.RootElement;
@@ -525,6 +636,37 @@ internal sealed class FateTogetherService : IDisposable
                         isConnected = false;
                         isPendingApproval = false;
                         statusMessage = err ?? "Disconnected";
+                    }
+
+                    // Auto-rejoin if temporarily pruned or after a brief server hiccup (throttled to every 6s)
+                    var nowMs = Environment.TickCount64;
+                    if (nowMs - lastAutoRejoinAttemptMs > 6_000
+                        && err is not null
+                        && !err.Contains("token mismatch", StringComparison.OrdinalIgnoreCase))
+                    {
+                        lastAutoRejoinAttemptMs = nowMs;
+                        try
+                        {
+                            var joinResp = await PostJsonAsync($"{BaseUrl}/join", new
+                            {
+                                roomCode = code,
+                                playerName,
+                                homeWorld,
+                                memberToken = EnsureMemberToken(),
+                                preferLeader = cfg.TogetherPreferLeader,
+                            }, ct);
+                            if (!string.IsNullOrWhiteSpace(joinResp) && joinResp.TrimStart()[0] == '{')
+                            {
+                                using var joinDoc = JsonDocument.Parse(joinResp);
+                                if (joinDoc.RootElement.TryGetProperty("ok", out var jOk) && jOk.GetBoolean()
+                                    && joinDoc.RootElement.TryGetProperty("room", out var jRoom))
+                                {
+                                    ApplyRoomElement(jRoom);
+                                    Svc.Log.Info($"[FateFrenzy] FATE Together: automatically reconnected to room {code}.");
+                                }
+                            }
+                        }
+                        catch { }
                     }
                     continue;
                 }
@@ -546,9 +688,16 @@ internal sealed class FateTogetherService : IDisposable
                     ApplyRoomElement(roomEl);
                     if (cfg.TogetherAutoParty && IsLeader
                         && Plugin.Instance.Controller.Running && !Plugin.Instance.Controller.Paused
-                        && !string.IsNullOrEmpty(currentWorld))
+                        && !string.IsNullOrEmpty(currentWorld)
+                        && Interlocked.CompareExchange(ref autoInviteInFlight, 1, 0) == 0)
                     {
-                        await TryAutoInvitePartnersOnSameWorldAsync(playerName!, currentWorld!);
+                        var invPlayer = playerName!;
+                        var invWorld = currentWorld!;
+                        _ = Task.Run(async () =>
+                        {
+                            try { await TryAutoInvitePartnersOnSameWorldAsync(invPlayer, invWorld); }
+                            finally { Interlocked.Exchange(ref autoInviteInFlight, 0); }
+                        });
                     }
                 }
             }
@@ -558,7 +707,12 @@ internal sealed class FateTogetherService : IDisposable
             }
             catch (Exception ex)
             {
-                Svc.Log.Debug($"[FateFrenzy] FATE Together sync error: {ex.Message}");
+                var nowMs = Environment.TickCount64;
+                if (nowMs - lastSyncErrorLogMs > 15_000)
+                {
+                    lastSyncErrorLogMs = nowMs;
+                    Svc.Log.Warning($"[FateFrenzy] FATE Together sync error: {ex.Message}");
+                }
             }
         }
     }
