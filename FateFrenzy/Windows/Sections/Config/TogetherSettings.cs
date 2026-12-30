@@ -29,6 +29,7 @@ internal static class TogetherSettings
                     ? Styling.BrandYellow
                     : together.IsLeader ? Styling.AccentMint : Styling.AccentVioletSoft;
 
+                // Row 1: Room Code + Copy + Leave Room (compact so it never clips)
                 ImGui.AlignTextToFramePadding();
                 using (ImRaii.PushColor(ImGuiCol.Text, Styling.TextDim))
                     ImGui.TextUnformatted("Room Code:");
@@ -40,7 +41,16 @@ internal static class TogetherSettings
                 if (ImGui.SmallButton("Copy Code##tog_copy"))
                     ImGui.SetClipboardText(together.ActiveRoomCode);
 
-                ImGui.SameLine(0, 12f * scale);
+                ImGui.SameLine(0, 8f * scale);
+                using (ImRaii.PushColor(ImGuiCol.Button, new Vector4(0.55f, 0.14f, 0.22f, 0.85f)))
+                using (ImRaii.PushColor(ImGuiCol.ButtonHovered, Styling.AccentRose))
+                {
+                    if (ImGui.SmallButton("Leave Room##tog_leave"))
+                        _ = together.LeaveRoomAsync();
+                }
+
+                // Row 2: Role badge + Permanent badge
+                Styling.VSpace(3f);
                 using (ImRaii.PushColor(ImGuiCol.Text, badgeCol))
                     ImGui.TextUnformatted($"[{roleLabel}]");
 
@@ -51,17 +61,9 @@ internal static class TogetherSettings
                         ImGui.TextUnformatted("★ PERMANENT");
                 }
 
-                ImGui.SameLine(0, 12f * scale);
-                using (ImRaii.PushColor(ImGuiCol.Button, new Vector4(0.55f, 0.14f, 0.22f, 0.85f)))
-                using (ImRaii.PushColor(ImGuiCol.ButtonHovered, Styling.AccentRose))
-                {
-                    if (ImGui.SmallButton("Leave Room##tog_leave"))
-                        _ = together.LeaveRoomAsync();
-                }
-
                 Styling.VSpace(4f);
                 using (ImRaii.PushColor(ImGuiCol.Text, Styling.TextSecondary))
-                    ImGui.TextUnformatted(together.StatusMessage);
+                    ImGui.TextWrapped(together.StatusMessage);
             }
             else
             {
@@ -131,15 +133,6 @@ internal static class TogetherSettings
                     using (ImRaii.PushColor(ImGuiCol.Text, m.IsLeader ? Styling.BrandYellow : Styling.TextStrong))
                         ImGui.TextUnformatted($"{prefix}{m.PlayerName}");
 
-                    ImGui.SameLine(0, 8f * scale);
-                    var instStr = m.InstanceNumber > 0 ? $" (Inst {m.InstanceNumber})" : "";
-                    var stateStr = m.IsKO ? "KO"
-                        : m.InMaintenance ? $"Maintenance ({m.Phase})"
-                        : m.IsRunning ? (!string.IsNullOrEmpty(m.FateName) ? $"FATE: {m.FateName}" : m.Phase)
-                        : "Idle";
-                    using (ImRaii.PushColor(ImGuiCol.Text, Styling.TextDim))
-                        ImGui.TextUnformatted($"{m.CurrentWorld} · {m.ZoneName}{instStr} · {stateStr}");
-
                     if (together.IsLeader && !m.IsLeader)
                     {
                         ImGui.SameLine(0, 10f * scale);
@@ -149,6 +142,17 @@ internal static class TogetherSettings
                                 _ = together.ManageMemberAsync(m.MemberKey, approve: false, kick: true);
                         }
                     }
+
+                    var instStr = m.InstanceNumber > 0 ? $" (Inst {m.InstanceNumber})" : "";
+                    var stateStr = m.IsKO ? "KO"
+                        : m.InMaintenance ? $"Maintenance ({m.Phase})"
+                        : m.IsRunning ? (!string.IsNullOrEmpty(m.FateName) ? $"FATE: {m.FateName}" : m.Phase)
+                        : "Idle";
+                    ImGui.Indent(16f * scale);
+                    using (ImRaii.PushColor(ImGuiCol.Text, Styling.TextDim))
+                        ImGui.TextWrapped($"{m.CurrentWorld} · {m.ZoneName}{instStr} · {stateStr}");
+                    ImGui.Unindent(16f * scale);
+                    Styling.VSpace(2f);
                 }
             }
 

@@ -50,7 +50,7 @@ public sealed class ConfigWindow : Window, IDisposable
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(600, 420),
+            MinimumSize = new Vector2(900, 540),
             MaximumSize = new Vector2(2200, 1600),
         };
     }

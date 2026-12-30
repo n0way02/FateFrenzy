@@ -153,6 +153,7 @@ internal sealed class FateTogetherService : IDisposable
 
     private unsafe void OnPartyTeleportOffer(AddonEvent type, AddonArgs args)
     {
+        if (!Plugin.Instance.Controller.Running || Plugin.Instance.Controller.Paused) return;
         var cfg = Plugin.Cfg;
         if (!cfg.TogetherEnabled && cfg.ActiveMode.Id != FollowLeaderMode.ModeId) return;
         if (!IsConnected || IsLeader) return;
@@ -543,7 +544,9 @@ internal sealed class FateTogetherService : IDisposable
                 if (root.TryGetProperty("room", out var roomEl))
                 {
                     ApplyRoomElement(roomEl);
-                    if (cfg.TogetherAutoParty && IsLeader && !string.IsNullOrEmpty(currentWorld))
+                    if (cfg.TogetherAutoParty && IsLeader
+                        && Plugin.Instance.Controller.Running && !Plugin.Instance.Controller.Paused
+                        && !string.IsNullOrEmpty(currentWorld))
                     {
                         await TryAutoInvitePartnersOnSameWorldAsync(playerName!, currentWorld!);
                     }
@@ -637,17 +640,111 @@ internal sealed class FateTogetherService : IDisposable
         });
     }
 
+    private static string GetStr(JsonElement el, string prop, string fallback = "")
+        => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? fallback) : fallback;
+
+    private static bool GetBool(JsonElement el, string prop, bool fallback = false)
+        => el.TryGetProperty(prop, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : fallback;
+
+    private static int GetInt(JsonElement el, string prop, int fallback = 0)
+    {
+        if (!el.TryGetProperty(prop, out var v)) return fallback;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)) return n;
+        if (v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out var s)) return s;
+        return fallback;
+    }
+
+    private static uint GetUInt(JsonElement el, string prop, uint fallback = 0)
+    {
+        if (!el.TryGetProperty(prop, out var v)) return fallback;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetUInt32(out var n)) return n;
+        if (v.ValueKind == JsonValueKind.String && uint.TryParse(v.GetString(), out var s)) return s;
+        return fallback;
+    }
+
+    private static ushort GetUShort(JsonElement el, string prop, ushort fallback = 0)
+        => (ushort)Math.Clamp(GetUInt(el, prop, fallback), 0u, ushort.MaxValue);
+
+    private static long GetLong(JsonElement el, string prop, long fallback = 0)
+    {
+        if (!el.TryGetProperty(prop, out var v)) return fallback;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n)) return n;
+        if (v.ValueKind == JsonValueKind.String && long.TryParse(v.GetString(), out var s)) return s;
+        return fallback;
+    }
+
+    private static float GetFloat(JsonElement el, string prop, float fallback = 0f)
+    {
+        if (!el.TryGetProperty(prop, out var v)) return fallback;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetSingle(out var n)) return n;
+        if (v.ValueKind == JsonValueKind.String && float.TryParse(v.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var s)) return s;
+        return fallback;
+    }
+
     private void ApplyRoomElement(JsonElement roomEl)
     {
-        var code = roomEl.TryGetProperty("roomCode", out var rcEl) ? rcEl.GetString() ?? "" : "";
-        var leadFlag = roomEl.TryGetProperty("isLeader", out var ilEl) && ilEl.GetBoolean();
-        var permFlag = roomEl.TryGetProperty("isPermanent", out var ipEl) && ipEl.GetBoolean();
-        var memList = roomEl.TryGetProperty("members", out var mEl)
-            ? JsonSerializer.Deserialize<List<TogetherMemberSnapshot>>(mEl.GetRawText(), JsonOpts) ?? []
-            : [];
-        var pendList = roomEl.TryGetProperty("pendingMembers", out var pEl)
-            ? JsonSerializer.Deserialize<List<TogetherPendingMember>>(pEl.GetRawText(), JsonOpts) ?? []
-            : [];
+        var code = GetStr(roomEl, "roomCode");
+        var leadFlag = GetBool(roomEl, "isLeader");
+        var permFlag = GetBool(roomEl, "isPermanent");
+
+        // Parse members defensively element-by-element so a newly joined member with null/partial fields
+        // can NEVER throw a JsonException and stall the Leader's sync loop!
+        var memList = new List<TogetherMemberSnapshot>();
+        if (roomEl.TryGetProperty("members", out var mEl) && mEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in mEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                memList.Add(new TogetherMemberSnapshot
+                {
+                    MemberKey = GetStr(item, "memberKey"),
+                    PlayerName = GetStr(item, "playerName"),
+                    HomeWorld = GetStr(item, "homeWorld"),
+                    HomeWorldId = GetUShort(item, "homeWorldId"),
+                    ContentId = item.TryGetProperty("contentId", out var cidEl)
+                        ? (cidEl.ValueKind == JsonValueKind.String ? (cidEl.GetString() ?? "0")
+                           : cidEl.ValueKind == JsonValueKind.Number ? cidEl.GetRawText() : "0")
+                        : "0",
+                    CurrentWorld = GetStr(item, "currentWorld"),
+                    TargetWorld = GetStr(item, "targetWorld"),
+                    TerritoryId = GetUInt(item, "territoryId"),
+                    ZoneName = GetStr(item, "zoneName"),
+                    InstanceNumber = GetInt(item, "instanceNumber"),
+                    FateId = GetUInt(item, "fateId"),
+                    FateName = GetStr(item, "fateName"),
+                    FateX = GetFloat(item, "fateX"),
+                    FateY = GetFloat(item, "fateY"),
+                    FateZ = GetFloat(item, "fateZ"),
+                    ScheduledStartAtMs = GetLong(item, "scheduledStartAtMs"),
+                    Phase = GetStr(item, "phase", "Idle"),
+                    IsRunning = GetBool(item, "isRunning"),
+                    IsKO = GetBool(item, "isKO"),
+                    InMaintenance = GetBool(item, "inMaintenance"),
+                    InParty = GetBool(item, "inParty"),
+                    PreferLeader = GetBool(item, "preferLeader"),
+                    IsLeader = GetBool(item, "isLeader"),
+                    IsOnline = GetBool(item, "isOnline"),
+                    HumanizeCityId = GetUInt(item, "humanizeCityId"),
+                    HumanizeUntilTs = GetLong(item, "humanizeUntilTs"),
+                });
+            }
+        }
+
+        var pendList = new List<TogetherPendingMember>();
+        if (roomEl.TryGetProperty("pendingMembers", out var pEl) && pEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in pEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                pendList.Add(new TogetherPendingMember
+                {
+                    MemberKey = GetStr(item, "memberKey"),
+                    PlayerName = GetStr(item, "playerName"),
+                    HomeWorld = GetStr(item, "homeWorld"),
+                });
+            }
+        }
+
         var leadSnap = memList.FirstOrDefault(m => m.IsLeader);
 
         lock (stateLock)

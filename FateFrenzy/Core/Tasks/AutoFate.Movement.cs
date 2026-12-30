@@ -188,8 +188,12 @@ public sealed partial class AutoFate
     {
         if (FateScanner.PlayerHasTwistOfFate()) return;
         if (Svc.Condition[ConditionFlag.InCombat]) return;
+        if (!NavmeshIPC.Instance.IsReady()) return;
         if (Svc.Objects.LocalPlayer is not { } player) return;
         if (!ZoneAetherytes.TryFindNearest(zone.TerritoryId, fatePos, out var aetheryte)) return;
+
+        // Already right next to this aetheryte — never teleport to the same spot in a loop!
+        if (Vector3.Distance(player.Position, aetheryte.Position) <= 50f) return;
 
         var flightFromHere = Vector3.Distance(player.Position, fatePos);
         var flightFromAetheryte = Vector3.Distance(aetheryte.Position, fatePos);
@@ -229,9 +233,24 @@ public sealed partial class AutoFate
     private async Task<bool> TryTeleportToFate(PublicEvent fate)
     {
         var fateId = fate.Id;
+        if (!NavmeshIPC.Instance.IsReady())
+        {
+            Diag($"Teleport recovery for FATE {fateId} skipped: navmesh/bridge is still loading.");
+            await WaitForNavmeshReady(NavmeshReadyWaitMs, 60);
+            return false;
+        }
         if (!ZoneAetherytes.TryFindNearest(zone.TerritoryId, fate.Position, out var aetheryte))
         {
             Diag($"Teleport recovery for FATE {fateId}: {zone.Name} has no aetheryte of its own to teleport to");
+            return false;
+        }
+
+        // If we are already standing right next to this aetheryte (e.g. navmesh just finished loading),
+        // don't teleport to the exact same aetheryte again in a loop!
+        if (Svc.Objects.LocalPlayer is { } lp && Vector3.Distance(lp.Position, aetheryte.Position) <= 50f)
+        {
+            Diag($"Teleport recovery for FATE {fateId}: already within 50m of {aetheryte.Name}; waiting briefly instead of re-teleporting to the same spot.");
+            await DelayMs(1500);
             return false;
         }
 

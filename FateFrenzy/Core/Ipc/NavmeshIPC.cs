@@ -58,6 +58,9 @@ internal sealed class NavmeshIPC
         mtrStop          = Svc.PluginInterface.GetIpcSubscriber<object>("MappingTheRealm.Stop");
     }
 
+    public bool IsMoveBridgeReady
+        => navIsReady.HasFunction || pathIsRunning.HasFunction;
+
     public bool IsAvailable
         => mtrIsReady.HasFunction
         || mtrGetMeshStatus.HasFunction
@@ -100,8 +103,9 @@ internal sealed class NavmeshIPC
             try
             {
                 var status = mtrGetMeshStatus.InvokeFunc();
-                // Once Ground and Flight are ready, the zone is fully playable even if Jumps/Drops
-                // are still building in the background!
+                // Wait until both MTR mesh AND the legacy vnavmesh IPC bridge (used by clib) are up,
+                // otherwise clib stalls and triggers repeated same-aetheryte teleports in a loop!
+                if (!IsMoveBridgeReady) return false;
                 if (status.GroundReady && status.FlightReady) return true;
                 if (status.GroundReady && !status.IsBuilding) return true;
                 if (status.IsBuilding) return false;

@@ -102,7 +102,8 @@ internal sealed unsafe class PartyInviteWatcher : IDisposable
         var running = Plugin.Instance.Controller.Running && !Plugin.Instance.Controller.Paused;
         var wantDecline = running && cfg.DeclinePartyInvites;
         var wantNotify = running && cfg.DiscordNotificationsEnabled && cfg.DiscordNotifyOnPartyInvite;
-        var wantTogetherAccept = cfg.TogetherEnabled && cfg.TogetherAutoParty && Plugin.Instance.Together.IsConnected;
+        // Only auto-accept FATE Together party invites when the plugin is actively Running (after clicking START).
+        var wantTogetherAccept = running && cfg.TogetherEnabled && cfg.TogetherAutoParty && Plugin.Instance.Together.IsConnected;
 
         var proxy = InfoProxyPartyInvite.Instance();
         var currentInviteTime = proxy is not null ? proxy->InviteTime : 0u;
@@ -133,27 +134,40 @@ internal sealed unsafe class PartyInviteWatcher : IDisposable
 
         var now = Environment.TickCount64;
 
-        // Step 1: Detect new incoming party invite directly from InfoProxyPartyInvite.
-        if (stage == DeclineStage.Idle && currentInviteTime != lastNotifiedInviteTime)
+        // Step 1: Detect incoming party invite directly from InfoProxyPartyInvite (works even when minimized in notifications!).
+        if (wantTogetherAccept && stage == DeclineStage.Idle)
         {
             CaptureInviter(proxy!);
-            if (string.IsNullOrWhiteSpace(inviterName))
-                return; // Wait 1 frame for InviterName to finish populating
-
-            // FATE Together: automatically ACCEPT party invites from paired room partners!
-            if (cfg.TogetherEnabled && cfg.TogetherAutoParty && Plugin.Instance.Together.IsPairedPartner(inviterName))
+            if (!string.IsNullOrWhiteSpace(inviterName) && Plugin.Instance.Together.IsPairedPartner(inviterName))
             {
                 if (now - lastPartnerAcceptAttemptTick < 800) return;
                 lastPartnerAcceptAttemptTick = now;
+
+                // 1) If the party invite SelectYesno dialog is currently open on screen, click Yes directly.
+                if (GenericHelpers.TryGetAddonByName<AtkUnitBase>(SelectYesnoAddon, out var yesno) && GenericHelpers.IsAddonReady(yesno))
+                {
+                    var ym = new AddonMaster.SelectYesno(yesno);
+                    var text = ym.Text ?? string.Empty;
+                    if (text.Contains("join", StringComparison.OrdinalIgnoreCase)
+                        || text.Contains("party", StringComparison.OrdinalIgnoreCase)
+                        || text.Contains("Gruppe", StringComparison.OrdinalIgnoreCase)
+                        || text.Contains("équipe", StringComparison.OrdinalIgnoreCase)
+                        || text.Contains("パーティ", StringComparison.Ordinal))
+                    {
+                        ym.Yes();
+                        Svc.Log.Info($"[FateFrenzy] FATE Together: clicked Yes on party invite dialog from {DisplayName()}.");
+                        return;
+                    }
+                }
+
+                // 2) Native InfoProxyPartyInvite accept — works even when the invite is minimized to the notification tray!
+                // Do NOT set lastNotifiedInviteTime here so we keep retrying every 800ms until InviteTime clears.
                 try
                 {
                     var accepted = proxy->RespondToInvitation(inviterName, true);
-                    Svc.Log.Info($"[FateFrenzy] FATE Together: accepted party invite from partner {DisplayName()} (accepted={accepted}).");
+                    Svc.Log.Info($"[FateFrenzy] FATE Together: native accept party invite from partner {DisplayName()} (accepted={accepted}).");
                     if (accepted)
-                    {
-                        lastNotifiedInviteTime = currentInviteTime;
                         Svc.Chat.Print($"[FateFrenzy] FATE Together: accepted party invite from {inviterName}!");
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -161,6 +175,17 @@ internal sealed unsafe class PartyInviteWatcher : IDisposable
                 }
                 return;
             }
+        }
+
+        if (stage == DeclineStage.Idle && currentInviteTime != lastNotifiedInviteTime)
+        {
+            CaptureInviter(proxy!);
+            if (string.IsNullOrWhiteSpace(inviterName))
+                return; // Wait 1 frame for InviterName to finish populating
+
+            // Never decline a paired FATE Together partner even if Auto-Decline is enabled!
+            if (cfg.TogetherEnabled && cfg.TogetherAutoParty && Plugin.Instance.Together.IsPairedPartner(inviterName))
+                return;
 
             lastNotifiedInviteTime = currentInviteTime;
 
