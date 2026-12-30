@@ -57,6 +57,7 @@ public sealed class MainWindow : Window, IDisposable
         Styling.DrawAmbientDotGrid(dl, winMin, winMin + new Vector2(winSize.X, MathF.Min(winSize.Y, 260f)), 16f);
 
         DependencyBanner.Draw(plugin);
+        NavmeshBuildBar.Draw();
 
         // First-time users automatically start the interactive Spotlight Tutorial over the live UI.
         if (!cfg.CompletedTutorial && !Tutorial.IsActive)
@@ -67,7 +68,8 @@ public sealed class MainWindow : Window, IDisposable
         {
             checkedChangelogAutoOpen = true;
             var curVer = ChangelogWindow.CurrentVersion;
-            var isMandatoryNotice = string.Equals(curVer, ChangelogWindow.MandatoryNoticeVersion, StringComparison.Ordinal);
+            var isMandatoryNotice = curVer.StartsWith("1.9.1.", StringComparison.Ordinal)
+                && !(cfg.LastSeenChangelogVersion ?? string.Empty).StartsWith("1.9.1.", StringComparison.Ordinal);
             if ((cfg.AutoShowChangelogOnUpdate || isMandatoryNotice)
                 && !string.Equals(cfg.LastSeenChangelogVersion, curVer, StringComparison.Ordinal))
             {

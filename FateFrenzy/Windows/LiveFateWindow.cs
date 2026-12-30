@@ -42,6 +42,8 @@ public sealed class LiveFateWindow : Window, IDisposable
     {
         using var style = Styling.PushWindowStyle();
 
+        Components.NavmeshBuildBar.Draw();
+
         var fate = PublicEvent.CurrentFate;
         var inFate = fate is not null && fate.State == FateState.Running;
 
