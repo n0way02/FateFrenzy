@@ -101,7 +101,7 @@ internal sealed partial class AutoFateController
         if (!ExternalPlugins.AllRequiredInstalled())
         {
             var missing = string.Join(", ", ExternalPlugins.All
-                .Where(p => ExternalPlugins.Catalog[p].Required && !ExternalPlugins.IsInstalled(p))
+                .Where(p => ExternalPlugins.IsRequiredForCurrentConfig(p) && !ExternalPlugins.IsInstalled(p))
                 .Select(p => ExternalPlugins.Catalog[p].DisplayName));
             Diag($"Start aborted: required plugins missing ({missing}).");
             ECommons.DalamudServices.Svc.Chat.PrintError($"[FateFrenzy] Cannot start — install all required plugins first: {missing}.");

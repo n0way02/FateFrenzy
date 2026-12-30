@@ -19,24 +19,71 @@ public sealed class ChangelogWindow : Window, IDisposable
     private sealed record ChangeCategory(string Icon, string TitleEn, string TitlePt, Vector4 Tint, string[] ItemsEn, string[] ItemsPt);
     private sealed record ReleaseEntry(string Version, string TitleEn, string TitlePt, string DateEn, string DatePt, bool IsNew, ChangeCategory[] Categories);
 
+    public const string MandatoryNoticeVersion = "1.9.1.0";
+
     public static string CurrentVersion
     {
         get
         {
             var v = Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.8.8.40" : $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}";
+            return v is null ? "1.9.1.0" : $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}";
         }
     }
 
     private static readonly ReleaseEntry[] Releases =
     [
         new(
+            Version: "1.9.1.0",
+            TitleEn: "IMPORTANT: Switch from vnavmesh to MappingTheRealm + BossMod & Wrath Combo!",
+            TitlePt: "IMPORTANTE: Troque o vnavmesh pelo MappingTheRealm + BossMod & Wrath Combo!",
+            DateEn: "Dec 30, 2026",
+            DatePt: "30 Dez, 2026",
+            IsNew: true,
+            Categories:
+            [
+                new("⚠", "IMPORTANT: vnavmesh Discontinued — Migrate to MappingTheRealm!", "IMPORTANTE: vnavmesh Descontinuado — Migre para o MappingTheRealm!", new Vector4(0.76f, 0.22f, 0.14f, 0.62f),
+                    [
+                        "VNAVMESH IS OBSOLETE: The original vnavmesh plugin has been officially discontinued by its author and will stop being maintained.",
+                        "WHAT TO DO NOW: Install MappingTheRealm (repo: https://love.puni.sh/ment.json) and DISABLE or UNINSTALL vnavmesh! You can install it with 1 click from FateFrenzy's main banner or Settings -> Plugins.",
+                        "FULL NATIVE SUPPORT: FateFrenzy now reads MappingTheRealm's live route-building progress natively and automatically runs '/mtr vnavipc on' if needed so movement works seamlessly.",
+                        "TEMPORARY COMPATIBILITY: Legacy vnavmesh still works for now while you migrate, since both share the same IPC interface — but please switch to MappingTheRealm as soon as possible!",
+                    ],
+                    [
+                        "VNAVMESH FOI DESCONTINUADO: O plugin vnavmesh original foi marcado oficialmente como obsoleto pelo autor e vai parar de receber atualizações.",
+                        "O QUE FAZER AGORA: Instale o MappingTheRealm (repo: https://love.puni.sh/ment.json) e DESATIVE ou DESINSTALE o vnavmesh! Você pode instalar em 1 clique pelo aviso na janela principal ou em Settings -> Plugins.",
+                        "SUPORTE NATIVO COMPLETO: O FateFrenzy agora lê o progresso de build das rotas direto do MappingTheRealm e envia '/mtr vnavipc on' automaticamente se precisar.",
+                        "COMPATIBILIDADE TEMPORÁRIA: O vnavmesh antigo continua funcionando por enquanto durante a transição, mas faça a troca para o MappingTheRealm o quanto antes!",
+                    ]),
+                new("★", "BossMod (Original) Recommended, Wrath Combo & Smart Dependencies", "BossMod Original Recomendado, Wrath Combo & Dependências Inteligentes", new Vector4(0.14f, 0.52f, 0.36f, 0.50f),
+                    [
+                        "BOSSMOD (ORIGINAL / VEYN) RECOMMENDED FOR BOTH ROTATION & AOE DODGING: Original BossMod is now the recommended default for BOTH 'Rotation plugin' and 'AoE Dodging' (full /vbm ai, /vbm cfg AIConfig, and /vbm ar support). BossMod Reborn (/bmrai) remains fully supported as well.",
+                        "WRATH COMBO & SMART PLUGIN REQUIREMENTS: Added Wrath Combo (/wrath auto) support! FateFrenzy now only requires the plugins matching your chosen Rotation and AoE Dodging settings (e.g. choosing BossMod will no longer ask for Rotation Solver Reborn).",
+                        "UPGRADED 1-CLICK INSTALLER: Fixed plugin installation/enabling so clicking Install on MappingTheRealm or BossMod installs the exact target plugin cleanly.",
+                    ],
+                    [
+                        "BOSSMOD ORIGINAL (VEYN) RECOMENDADO PARA ROTAÇÃO E AOE DODGING: O BossMod original agora é o padrão recomendado para AMBAS as opções ('Rotation plugin' e 'AoE Dodging'), com suporte completo a /vbm ai, /vbm cfg AIConfig e /vbm ar. O BossMod Reborn (/bmrai) continua 100% suportado.",
+                        "WRATH COMBO & DEPENDÊNCIAS INTELIGENTES: Suporte ao Wrath Combo (/wrath auto)! Agora o FateFrenzy só exige os plugins conforme o que você escolheu em Rotation e AoE Dodging (se escolher BossMod, não pede Rotation Solver Reborn).",
+                        "INSTALADOR 1-CLIQUE MELHORADO: Corrigida a instalação/ativação de plugins para instalar exatamente o plugin alvo (ex: MappingTheRealm mesmo com vnavmesh antigo instalado).",
+                    ]),
+                new("◆", "Loop Termination, After-Run Commands, IPC API v1.0 & Fixes", "Loop Termination, Comandos After-Run, API IPC v1.0 & Correções", new Vector4(0.39f, 0.16f, 0.78f, 0.48f),
+                    [
+                        "LOOP TERMINATION & AFTER-RUN SLASH COMMANDS (Settings -> General, all off by default): Stop at Level, Stop when No Rested XP, Stop when Inventory is full, and an ordered Execute Commands list (with /wait support).",
+                        "DEVELOPER IPC API v1.0: External plugins & SND scripts can now call FateFrenzy.RunSingleFate / RunSingleFateAt / StartZones without touching your saved settings.",
+                        "TELEPORT & FOLLOW-UP FATE FIXES: Fixed post-cast teleport gap ('Another teleport is already underway'), Aetheryte Ticket prompt handling, and Domo Arigato -> Mr. Roboto (1950 -> 1951) 45s follow-up lock.",
+                    ],
+                    [
+                        "LOOP TERMINATION & COMANDOS AFTER-RUN (Settings -> General, tudo desmarcado por padrão): Parar no Nível X, Sem Rested XP, Inventário Cheio e lista ordenada de comandos slash ao terminar (com suporte a /wait).",
+                        "API IPC v1.0 PARA DEVS: Outros plugins e scripts SND agora podem chamar FateFrenzy.RunSingleFate / RunSingleFateAt / StartZones sem alterar suas configurações salvas.",
+                        "CORREÇÕES DE TELEPORTE & FOLLOW-UP: Corrigido erro 'Another teleport is already underway' no intervalo pós-cast, diálogo de Aetheryte Ticket e cadeia Domo Arigato -> Mr. Roboto (45s + lock no ID 1951).",
+                    ]),
+            ]),
+        new(
             Version: "1.9.0.0",
             TitleEn: "FATE Together, Shared FATEs Auto-Max, Remote Control & Spotlight Guide!",
             TitlePt: "FATE Together, Shared FATEs, Controle Remoto & Tutorial Interativo!",
             DateEn: "Dec 23, 2026",
             DatePt: "23 Dez, 2026",
-            IsNew: true,
+            IsNew: false,
             Categories:
             [
                 new("★", "FATE Together (Co-Op Group Rooms, 2-8 Players)", "FATE Together (Salas em Grupo de 2 a 8 Jogadores)", new Vector4(0.14f, 0.52f, 0.36f, 0.50f),
@@ -251,7 +298,7 @@ public sealed class ChangelogWindow : Window, IDisposable
             ImGui.TextColored(Styling.AccentVioletSoft, T("Update Notes", "Notas de Atualização"));
             ImGui.TextColored(Styling.BrandYellow, T("★ What's New", "★ Novidades"));
             ImGui.SameLine(0, 8f);
-            ImGui.TextColored(Styling.TextDim, T("Shared FATEs Auto-Max & Spotlight Guide", "Auto-Max Shared FATEs & Guia Interativo"));
+            ImGui.TextColored(Styling.TextDim, T("MappingTheRealm Migration & BossMod Default", "Migração MappingTheRealm & BossMod Padrão"));
             ImGui.EndGroup();
 
             var verTxt = $"● v{CurrentVersion}";

@@ -260,16 +260,27 @@ public sealed class ConfigWindow : Window, IDisposable
         DrawRightSectionTitle(FontAwesomeIcon.Plug, "Plugins");
         Styling.VSpace(4f);
 
-        var allDeps = ExternalPlugins.All.ToArray();
-        var installedCount = allDeps.Count(ExternalPlugins.IsInstalled);
+        var visibleDeps = ExternalPlugins.All.Where(ExternalPlugins.IsRelevantForCurrentConfig).ToArray();
+        var reqDeps = visibleDeps.Where(ExternalPlugins.IsRequiredForCurrentConfig).ToArray();
+        var reqInstalledCount = reqDeps.Count(ExternalPlugins.IsInstalled);
         using (ImRaii.PushColor(ImGuiCol.Text, Styling.AccentVioletSoft))
-            ImGui.TextUnformatted($"Required {installedCount}/{allDeps.Length}");
+            ImGui.TextUnformatted($"Required {reqInstalledCount}/{reqDeps.Length}");
         Styling.VSpace(2f);
 
-        foreach (var dep in allDeps)
+        foreach (var dep in visibleDeps)
             DrawPluginChip(dep);
 
-        var missingDeps = allDeps.Where(p => !ExternalPlugins.IsInstalled(p)).ToArray();
+        if (ExternalPlugins.IsUsingLegacyVnavmeshOnly())
+        {
+            Styling.VSpace(4f);
+            using (ImRaii.PushColor(ImGuiCol.Text, Styling.BrandYellow))
+                ImGui.TextWrapped("vnavmesh is obsolete — consider migrating to MappingTheRealm.");
+            var mtrInstalling = PluginInstaller.IsInstalling(ExternalPlugin.Vnavmesh);
+            if (DrawMiniInstallButton(mtrInstalling ? "Installing..." : "Install MappingTheRealm", Styling.BrandYellow, !mtrInstalling))
+                _ = PluginInstaller.Install(ExternalPlugin.Vnavmesh);
+        }
+
+        var missingDeps = reqDeps.Where(p => !ExternalPlugins.IsInstalled(p)).ToArray();
         if (missingDeps.Length > 0)
         {
             Styling.VSpace(4f);

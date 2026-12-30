@@ -122,6 +122,9 @@ public sealed partial class AutoFate
             var kind = stuck.Check();
             if (kind == StallKind.None) return false;
 
+            if (kind == StallKind.Idle)
+                NavmeshIPC.Instance.EnsureBridgeActive();
+
             stopReason = Svc.Condition[ConditionFlag.InCombat] ? MoveStopReason.StuckInCombat : MoveStopReason.StuckRetry;
             Diag(Svc.Condition[ConditionFlag.InCombat]
                 ? $"Move to FATE {targetId} ({fate.Name}) stalled in combat ({kind}); cancelling to clear aggro (teleport is blocked in combat)"
@@ -407,7 +410,10 @@ public sealed partial class AutoFate
             {
                 if (!BossModIPC.Instance.SetActive(preset))
                 {
-                    Diag($"BossMod.Presets.SetActive('{preset}') returned false — preset may not exist.");
+                    if (mode == "BossMod")
+                        Chat.ExecuteCommand($"/vbm ar set {preset}");
+                    else
+                        Diag($"BossMod.Presets.SetActive('{preset}') returned false — preset may not exist.");
                 }
                 else
                 {
@@ -488,14 +494,19 @@ public sealed partial class AutoFate
             }
             else if (dodgeMode == "BossMod")
             {
-                Diag($"Enabling BossMod dodging AI (reach: {reach:F1}m)");
-                Chat.ExecuteCommand("/vbmai on");
-                Chat.ExecuteCommand("/vbmai followtarget on");
-                Chat.ExecuteCommand("/vbmai followcombat on");
-                Chat.ExecuteCommand($"/vbmai maxdistancetarget {reach}");
+                var reachStr = reach.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                Diag($"Enabling original BossMod (VBM) dodging AI (reach: {reachStr}m)");
+                Chat.ExecuteCommand("/vbm ai on");
+                Chat.ExecuteCommand("/vbm cfg AIConfig FollowTarget true");
+                Chat.ExecuteCommand("/vbm cfg AIConfig FollowCombat true");
+                Chat.ExecuteCommand($"/vbm cfg AIConfig MaxDistanceToTarget {reachStr}");
                 if (rotationMode != "BossMod" && rotationMode != "BossModReborn")
                 {
-                    Chat.ExecuteCommand("/vbmai ForbidActions on");
+                    Chat.ExecuteCommand("/vbm cfg AIConfig ForbidActions true");
+                }
+                else
+                {
+                    Chat.ExecuteCommand("/vbm cfg AIConfig ForbidActions false");
                 }
             }
             lastDodgeMode = dodgeMode;
@@ -527,15 +538,16 @@ public sealed partial class AutoFate
             }
             else if (dodgeMode == "BossMod")
             {
-                Diag("Disabling BossMod dodging AI");
-                Chat.ExecuteCommand("/vbm ar disable");
-                Chat.ExecuteCommand("/vbmai off");
-                Chat.ExecuteCommand("/vbmai followtarget off");
-                Chat.ExecuteCommand("/vbmai followcombat off");
-                Chat.ExecuteCommand("/vbmai followoutofcombat off");
+                Diag("Disabling original BossMod (VBM) dodging AI");
+                if (rotationMode == "BossMod")
+                    Chat.ExecuteCommand("/vbm ar clear");
+                Chat.ExecuteCommand("/vbm ai off");
+                Chat.ExecuteCommand("/vbm cfg AIConfig FollowTarget false");
+                Chat.ExecuteCommand("/vbm cfg AIConfig FollowCombat false");
+                Chat.ExecuteCommand("/vbm cfg AIConfig FollowOutOfCombat false");
                 if (rotationMode != "BossMod" && rotationMode != "BossModReborn")
                 {
-                    Chat.ExecuteCommand("/vbmai ForbidActions off");
+                    Chat.ExecuteCommand("/vbm cfg AIConfig ForbidActions false");
                 }
             }
             lastDodgeMode = null;

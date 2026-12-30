@@ -41,8 +41,8 @@ public sealed class Configuration : IPluginConfiguration
 
     public string CombatPresetName { get; set; } = Core.AfgConstants.BundledCombatPresetName;
 
-    public string RotationPlugin { get; set; } = "RotationSolver"; // Any / Wrath / RotationSolver / BossMod / BossModReborn
-    public string DodgingPlugin { get; set; } = "BossModReborn"; // Any / BossMod / BossModReborn / None
+    public string RotationPlugin { get; set; } = "BossMod"; // Any / Wrath / RotationSolver / BossMod / BossModReborn
+    public string DodgingPlugin { get; set; } = "BossMod"; // BossMod / BossModReborn / None
 
     public bool EnableMultiZone { get; set; } = false;
     public bool EnableWorldRotation { get; set; } = false;

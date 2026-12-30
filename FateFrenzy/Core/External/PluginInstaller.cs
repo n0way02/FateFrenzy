@@ -48,22 +48,27 @@ public static class PluginInstaller
                 return false;
             }
 
-            // 1. Already installed in Dalamud (just disabled/unloaded) -> enable & load directly!
+            // 1. Already installed in Dalamud (exact InternalName, just disabled/unloaded) -> enable & load directly!
             var existing = FindLocalPlugin(pm, info);
             if (existing is not null)
             {
-                Svc.Log.Info($"[FateFrenzy] {info.DisplayName} is already installed; enabling/loading...");
-                var okExisting = await EnsureLoadedAsync(existing, info.DisplayName);
+                Svc.Log.Info($"[FateFrenzy] {info.DisplayName} ({info.InternalName}) is already installed; enabling/loading...");
+                var okExisting = await EnsureLoadedAsync(pm, existing, info.DisplayName);
                 if (okExisting)
                     Svc.Chat.Print($"[FateFrenzy] Enabled {info.DisplayName}!");
                 return okExisting;
             }
 
-            // 2. Ensure custom repository exists AND is enabled, save config, and AWAIT repo reload!
-            var repoChanged = EnsureRepoAddedAndEnabled(info.RepoUrl);
+            // 2. Ensure custom repository exists AND is enabled, save config on framework thread, and AWAIT repo reload!
+            var repoChanged = false;
+            await Svc.Framework.RunOnFrameworkThread(() =>
+            {
+                repoChanged = EnsureRepoAddedAndEnabled(info.RepoUrl);
+                if (repoChanged)
+                    DalamudReflector.SaveDalamudConfig();
+            });
             if (repoChanged)
             {
-                DalamudReflector.SaveDalamudConfig();
                 await ReloadReposAsync(pm);
             }
             else
@@ -145,7 +150,7 @@ public static class PluginInstaller
                 return false;
             }
 
-            var loaded = await EnsureLoadedAsync(localPlugin, info.DisplayName);
+            var loaded = await EnsureLoadedAsync(pm, localPlugin, info.DisplayName);
             if (loaded)
             {
                 Svc.Log.Info($"[FateFrenzy] {info.DisplayName} installed and enabled!");
@@ -212,6 +217,13 @@ public static class PluginInstaller
                     Svc.Log.Info($"[FateFrenzy] Added custom repo: {repoUrl}");
                     return true;
                 }
+            }
+
+            if (!DalamudReflector.HasRepo(repoUrl))
+            {
+                DalamudReflector.AddRepo(repoUrl, true);
+                Svc.Log.Info($"[FateFrenzy] Added custom repo via ECommons fallback: {repoUrl}");
+                return true;
             }
         }
         catch (Exception ex)
@@ -285,12 +297,13 @@ public static class PluginInstaller
         }
     }
 
+    // Match strictly by exact target InternalName (not Aliases!) so installing MappingTheRealm
+    // does not accidentally treat legacy vnavmesh as already installed.
     private static bool MatchesManifest(object manifest, ExternalPluginInfo info)
     {
         var name = manifest.GetFoP("InternalName") as string;
-        if (string.IsNullOrEmpty(name)) return false;
-        if (name.Equals(info.InternalName, StringComparison.OrdinalIgnoreCase)) return true;
-        return info.Aliases is not null && info.Aliases.Any(a => name.Equals(a, StringComparison.OrdinalIgnoreCase));
+        return !string.IsNullOrEmpty(name)
+            && name.Equals(info.InternalName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static object? FindLocalPlugin(object pm, ExternalPluginInfo info)
@@ -312,40 +325,67 @@ public static class PluginInstaller
         return null;
     }
 
-    private static async Task<bool> EnsureLoadedAsync(object localPlugin, string displayName)
+    private static async Task<bool> EnsureLoadedAsync(object pm, object localPlugin, string displayName)
     {
         try
         {
             if (localPlugin.GetFoP("IsLoaded") is true) return true;
 
-            var loadMethod = localPlugin.GetType()
-                .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                .Where(m => m.Name == "LoadAsync")
-                .OrderByDescending(m => m.GetParameters().Length)
-                .FirstOrDefault();
-
-            if (loadMethod is not null)
+            // Mark wanted in active Dalamud profile if LocalPlugin exposes a profile/enable flag,
+            // and invoke LoadAsync on the framework thread (matching Questionable/Dalamud installer flow).
+            Task? loadTask = null;
+            await Svc.Framework.RunOnFrameworkThread(() =>
             {
-                var ps = loadMethod.GetParameters();
-                var args = new object?[ps.Length];
-                for (var i = 0; i < ps.Length; i++)
+                try
                 {
-                    var p = ps[i];
-                    if (p.ParameterType == typeof(PluginLoadReason))
-                        args[i] = PluginLoadReason.Installer;
-                    else if (p.ParameterType == typeof(bool))
-                        args[i] = false; // inSafeMode = false! (true previously blocked loading!)
-                    else if (p.ParameterType == typeof(CancellationToken))
-                        args[i] = CancellationToken.None;
-                    else if (p.HasDefaultValue)
-                        args[i] = p.DefaultValue;
-                    else
-                        args[i] = p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null;
+                    // Ensure plugin is not marked banned/disabled in its state if setter exists
+                    var setWanted = localPlugin.GetType().GetMethod("SetWanted", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (setWanted is not null)
+                    {
+                        var sp = setWanted.GetParameters();
+                        if (sp.Length == 1 && sp[0].ParameterType == typeof(bool))
+                            setWanted.Invoke(localPlugin, [true]);
+                    }
                 }
+                catch { }
 
-                if (loadMethod.Invoke(localPlugin, args) is Task loadTask)
-                    await loadTask;
-            }
+                var loadMethod = localPlugin.GetType()
+                    .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .Where(m => m.Name == "LoadAsync")
+                    .OrderByDescending(m => m.GetParameters().Length)
+                    .FirstOrDefault();
+
+                if (loadMethod is not null)
+                {
+                    var ps = loadMethod.GetParameters();
+                    var args = new object?[ps.Length];
+                    for (var i = 0; i < ps.Length; i++)
+                    {
+                        var p = ps[i];
+                        if (p.ParameterType == typeof(PluginLoadReason))
+                            args[i] = PluginLoadReason.Installer;
+                        else if (p.ParameterType == typeof(bool))
+                            args[i] = false; // inSafeMode = false
+                        else if (p.ParameterType == typeof(CancellationToken))
+                            args[i] = CancellationToken.None;
+                        else if (p.HasDefaultValue)
+                            args[i] = p.DefaultValue;
+                        else
+                            args[i] = p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null;
+                    }
+
+                    loadTask = loadMethod.Invoke(localPlugin, args) as Task;
+                }
+            });
+
+            if (loadTask is not null)
+                await loadTask;
+
+            // Save Dalamud config so the newly enabled state persists across restarts.
+            await Svc.Framework.RunOnFrameworkThread(() =>
+            {
+                try { DalamudReflector.SaveDalamudConfig(); } catch { }
+            });
 
             return localPlugin.GetFoP("IsLoaded") is true;
         }

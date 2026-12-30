@@ -12,6 +12,7 @@ internal static class DependencyRow
     public static void Draw(ExternalPlugin plugin)
     {
         var info = ExternalPlugins.Catalog[plugin];
+        var required = ExternalPlugins.IsRequiredForCurrentConfig(plugin);
         var installed = ExternalPlugins.IsInstalled(plugin);
         var disabled = ExternalPlugins.IsInstalledButDisabled(plugin);
         var installing = PluginInstaller.IsInstalling(plugin);
@@ -19,10 +20,10 @@ internal static class DependencyRow
         ImGui.TableNextRow();
 
         ImGui.TableSetColumnIndex(0);
-        DrawStatusIcon(installed, disabled, info.Required);
+        DrawStatusIcon(installed, disabled, required);
 
         ImGui.TableSetColumnIndex(1);
-        DrawName(info);
+        DrawName(info, required);
 
         ImGui.TableSetColumnIndex(2);
         DrawAction(plugin, installed, disabled, installing);
@@ -42,14 +43,14 @@ internal static class DependencyRow
             ImGui.TextUnformatted(icon.ToIconString());
     }
 
-    private static void DrawName(ExternalPluginInfo info)
+    private static void DrawName(ExternalPluginInfo info, bool required)
     {
         ImGui.AlignTextToFramePadding();
         using (ImRaii.PushColor(ImGuiCol.Text, Styling.TextStrong))
             ImGui.TextUnformatted(info.DisplayName);
         ImGui.SameLine();
         using (ImRaii.PushColor(ImGuiCol.Text, Styling.TextMuted))
-            ImGui.TextUnformatted(info.Required ? "  required" : "  optional");
+            ImGui.TextUnformatted(required ? "  required" : "  optional");
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {

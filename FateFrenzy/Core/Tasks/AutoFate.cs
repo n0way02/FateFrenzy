@@ -142,12 +142,13 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
     protected override async Task Execute()
     {
         ErrorIf(zones.Count == 0, "No zones to grind.");
+        NavmeshIPC.Instance.EnsureBridgeActive();
         var needsBossMod = Plugin.Cfg.RotationPlugin == "BossMod" || Plugin.Cfg.RotationPlugin == "BossModReborn" ||
                            Plugin.Cfg.DodgingPlugin == "BossMod" || Plugin.Cfg.DodgingPlugin == "BossModReborn";
         if (needsBossMod)
         {
             ErrorIf(
-                !BossModIPC.Instance.IsAvailable || !ExternalPlugins.IsInstalled(ExternalPlugin.BossMod),
+                !BossModIPC.Instance.IsAvailable && !ExternalPlugins.IsInstalled(ExternalPlugin.BossMod),
                 "BossMod (or BossMod Reborn) is required but not installed or not loaded.");
         }
 

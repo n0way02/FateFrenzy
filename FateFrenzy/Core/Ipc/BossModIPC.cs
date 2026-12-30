@@ -24,6 +24,7 @@ internal sealed class BossModIPC
     private readonly ICallGateSubscriber<bool>                       obstacleHasTempMap;
     private readonly ICallGateSubscriber<bool>                       obstacleClearTempMap;
     private readonly ICallGateSubscriber<object?>                    obstacleEvaluateQuality;
+    private readonly ICallGateSubscriber<bool>                       aiIsEnabled;
 
     private BossModIPC()
     {
@@ -38,9 +39,10 @@ internal sealed class BossModIPC
         obstacleHasTempMap   = Svc.PluginInterface.GetIpcSubscriber<bool>("BossMod.ObstacleMap.HasTempMap");
         obstacleClearTempMap = Svc.PluginInterface.GetIpcSubscriber<bool>("BossMod.ObstacleMap.ClearTempMap");
         obstacleEvaluateQuality = Svc.PluginInterface.GetIpcSubscriber<object?>("BossMod.ObstacleMap.EvaluateTempMapQuality");
+        aiIsEnabled             = Svc.PluginInterface.GetIpcSubscriber<bool>("BossMod.AI.IsEnabled");
     }
 
-    public bool IsAvailable => setActive.HasFunction;
+    public bool IsAvailable => setActive.HasFunction || getActive.HasFunction || aiIsEnabled.HasFunction;
 
     public bool SetActive(string presetName)
         => IpcGate.Invoke(setActive.HasFunction, () => setActive.InvokeFunc(presetName), false, "[BossModIPC] SetActive failed");

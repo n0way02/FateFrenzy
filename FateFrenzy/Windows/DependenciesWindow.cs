@@ -44,11 +44,18 @@ public sealed class DependenciesWindow : Window, IDisposable
             ImGui.TextUnformatted("Required plugins");
         ImGui.SetWindowFontScale(1.0f);
 
-        var missing = ExternalPlugins.All.Count(p => ExternalPlugins.Catalog[p].Required && !ExternalPlugins.IsInstalled(p));
+        var missing = ExternalPlugins.All.Count(p => ExternalPlugins.IsRequiredForCurrentConfig(p) && !ExternalPlugins.IsInstalled(p));
         using (ImRaii.PushColor(ImGuiCol.Text, missing == 0 ? Styling.AccentMint : Styling.AccentRose))
             ImGui.TextUnformatted(missing == 0
                 ? "All required plugins are installed and loaded."
                 : $"{missing} required plugin{(missing == 1 ? " is" : "s are")} missing.");
+
+        if (ExternalPlugins.IsUsingLegacyVnavmeshOnly())
+        {
+            ImGui.Spacing();
+            using (ImRaii.PushColor(ImGuiCol.Text, Styling.BrandYellow))
+                ImGui.TextWrapped("Note: vnavmesh is discontinued. Please migrate to MappingTheRealm (https://love.puni.sh/ment.json) and disable vnavmesh. Legacy vnavmesh remains supported for now.");
+        }
     }
 
     private static void DrawTable()

@@ -268,20 +268,20 @@ internal static class GeneralSettings
 
         var rotationOptions = new SettingsControls.Choices.Choice[]
         {
-            new("Any", "Let Dalamud process whatever rotation plugin is currently running (default)"),
-            new("Wrath", "Enable/disable Wrath of the Righteous combat mod automatically"),
-            new("RotationSolver", "Toggle Rotation Solver (RSR) automatic target mode on/off"),
-            new("BossMod", "Assert selected BossMod combat preset is active"),
-            new("BossModReborn", "Assert selected BossMod Reborn combat preset is active")
+            new("BossMod", "BossMod (Original / veyn) — activates your BossMod autorotation preset (recommended)"),
+            new("BossModReborn", "BossMod Reborn (BMR) — activates your BMR autorotation preset"),
+            new("RotationSolver", "Rotation Solver Reborn (RSR) — toggles /rotation auto on/off"),
+            new("Wrath", "Wrath Combo — automatically toggles /wrath auto on/off in combat"),
+            new("Any", "Let Dalamud process whatever rotation plugin is currently running")
         };
 
         var selectedRotation = cfg.RotationPlugin switch
         {
-            "Wrath" => 1,
+            "BossMod" => 0,
+            "BossModReborn" => 1,
             "RotationSolver" => 2,
-            "BossMod" => 3,
-            "BossModReborn" => 4,
-            _ => 0
+            "Wrath" => 3,
+            _ => 4
         };
 
         SettingsRow.Draw("Rotation plugin",
@@ -291,10 +291,10 @@ internal static class GeneralSettings
             {
                 cfg.RotationPlugin = idx switch
                 {
-                    1 => "Wrath",
+                    0 => "BossMod",
+                    1 => "BossModReborn",
                     2 => "RotationSolver",
-                    3 => "BossMod",
-                    4 => "BossModReborn",
+                    3 => "Wrath",
                     _ => "Any"
                 };
                 cfg.SaveDebounced();
@@ -302,16 +302,16 @@ internal static class GeneralSettings
 
         var dodgingOptions = new SettingsControls.Choices.Choice[]
         {
-            new("BossModReborn", "Use BossMod Reborn for active AoE dodging (recommended)"),
-            new("BossMod", "Use original BossMod for active AoE dodging"),
+            new("BossMod", "Use original BossMod (veyn) for active AoE dodging (recommended)"),
+            new("BossModReborn", "Use BossMod Reborn (BMR) for active AoE dodging"),
             new("None", "Disable automated dodging helper")
         };
 
         var selectedDodging = cfg.DodgingPlugin switch
         {
-            "BossMod" => 1,
-            "None" => 2,
-            _ => 0
+            "BossMod" => 0,
+            "BossModReborn" => 1,
+            _ => 2
         };
 
         SettingsRow.Draw("AoE Dodging",
@@ -321,9 +321,9 @@ internal static class GeneralSettings
             {
                 cfg.DodgingPlugin = idx switch
                 {
-                    1 => "BossMod",
-                    2 => "None",
-                    _ => "BossModReborn"
+                    0 => "BossMod",
+                    1 => "BossModReborn",
+                    _ => "None"
                 };
                 cfg.SaveDebounced();
             }));

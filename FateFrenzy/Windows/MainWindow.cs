@@ -4,6 +4,8 @@ using FateFrenzy.Core.Zones;
 using FateFrenzy.Windows.Components;
 using FateFrenzy.Windows.Sections;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
+using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
 using System.Numerics;
 
@@ -64,8 +66,10 @@ public sealed class MainWindow : Window, IDisposable
         else if (cfg.CompletedTutorial && !checkedChangelogAutoOpen)
         {
             checkedChangelogAutoOpen = true;
-            if (cfg.AutoShowChangelogOnUpdate
-                && !string.Equals(cfg.LastSeenChangelogVersion, ChangelogWindow.CurrentVersion, StringComparison.Ordinal))
+            var curVer = ChangelogWindow.CurrentVersion;
+            var isMandatoryNotice = string.Equals(curVer, ChangelogWindow.MandatoryNoticeVersion, StringComparison.Ordinal);
+            if ((cfg.AutoShowChangelogOnUpdate || isMandatoryNotice)
+                && !string.Equals(cfg.LastSeenChangelogVersion, curVer, StringComparison.Ordinal))
             {
                 plugin.ChangelogWindow.IsOpen = true;
             }
@@ -81,10 +85,18 @@ public sealed class MainWindow : Window, IDisposable
         }
     }
 
+    private static bool dismissedMtrNotice;
+
     private void DrawIdle(Configuration cfg, AutoFateController ctrl)
     {
         IdleHeader.Draw(cfg, plugin);
         ImGui.Spacing();
+
+        if (!dismissedMtrNotice && ExternalPlugins.IsUsingLegacyVnavmeshOnly())
+        {
+            DrawMtrMigrationBanner();
+            ImGui.Spacing();
+        }
 
         var zoneCount = ZoneSelection.ResolveStartList(cfg).Count;
         StepHeader.Draw(1, "Zones", zoneCount > 0 ? $"{zoneCount} selected" : null);
@@ -118,5 +130,46 @@ public sealed class MainWindow : Window, IDisposable
         if (StartButton.Draw(sub, canStart, reason))
             ctrl.RunAll(startList);
         Tutorial.RegisterTarget("start_button");
+    }
+
+    private static void DrawMtrMigrationBanner()
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        var installing = PluginInstaller.IsInstalling(ExternalPlugin.Vnavmesh);
+
+        using var bg = ImRaii.PushColor(ImGuiCol.ChildBg, new Vector4(0.24f, 0.16f, 0.03f, 0.55f));
+        using var border = ImRaii.PushColor(ImGuiCol.Border, Styling.AccentAmber);
+        using var rounding = ImRaii.PushStyle(ImGuiStyleVar.ChildRounding, 7f * scale);
+        using var pad = ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, new Vector2(10f * scale, 8f * scale));
+
+        using var child = ImRaii.Child("##mtr_migration_banner", new Vector2(-1f, 0f), true, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar);
+        if (!child) return;
+
+        using (ImRaii.PushColor(ImGuiCol.Text, Styling.BrandYellow))
+            ImGui.TextWrapped("vnavmesh has been discontinued — please migrate to MappingTheRealm (disable vnavmesh after installing). Legacy vnavmesh still works for now.");
+
+        Styling.VSpace(4f);
+        using (ImRaii.Disabled(installing))
+        using (ImRaii.PushColor(ImGuiCol.Button, Styling.BrandYellow))
+        using (ImRaii.PushColor(ImGuiCol.ButtonHovered, Styling.BrandYellowSoft))
+        using (ImRaii.PushColor(ImGuiCol.Text, new Vector4(0.08f, 0.03f, 0.14f, 1f)))
+        {
+            if (ImGui.SmallButton(installing ? "Installing MappingTheRealm..." : "Install MappingTheRealm##mtr_inst"))
+                _ = PluginInstaller.Install(ExternalPlugin.Vnavmesh);
+        }
+
+        ImGui.SameLine(0, 8f * scale);
+        if (ImGui.SmallButton("Copy Repo URL##mtr_copy"))
+        {
+            ImGui.SetClipboardText("https://love.puni.sh/ment.json");
+            ECommons.DalamudServices.Svc.Chat.Print("[FateFrenzy] Copied MappingTheRealm repo URL: https://love.puni.sh/ment.json");
+        }
+
+        ImGui.SameLine(0, 8f * scale);
+        using (ImRaii.PushColor(ImGuiCol.Text, Styling.TextDim))
+        {
+            if (ImGui.SmallButton("Dismiss##mtr_dismiss"))
+                dismissedMtrNotice = true;
+        }
     }
 }
