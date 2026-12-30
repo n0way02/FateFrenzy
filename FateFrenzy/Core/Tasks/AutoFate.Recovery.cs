@@ -30,18 +30,20 @@ public sealed partial class AutoFate
         var startZoneId = Svc.ClientState.TerritoryType;
         var startPos = Svc.Objects.LocalPlayer?.Position;
 
-        var soloWait = Svc.Party.Length <= 1;
-        Status = soloWait ? "KO — releasing" : "KO — waiting for raise";
-        Diag(soloWait ? "Solo KO: returning home." : "Party KO: waiting up to 15s for a raise.");
+        var waitForRaise = Svc.Party.Length > 1 && HasRaiserInParty();
+        Status = waitForRaise ? "KO — waiting for raise" : "KO — returning to Home Point";
+        Diag(waitForRaise
+            ? "Party KO with raiser job present: waiting up to 5s for a raise."
+            : "KO (solo or no raiser in party): returning to Home Point immediately.");
 
-        var returningHome = soloWait;
-        if (soloWait)
+        var returningHome = !waitForRaise;
+        if (!waitForRaise)
         {
             TriggerReturnHome();
         }
         else
         {
-            var raiseDeadline = Environment.TickCount64 + Math.Min(RaiseWaitMs, 15_000);
+            var raiseDeadline = Environment.TickCount64 + Math.Min(RaiseWaitMs, 5_000);
             var accepted = false;
             var nextAcceptAttemptMs = 0L;
             while (Environment.TickCount64 < raiseDeadline)
@@ -60,15 +62,15 @@ public sealed partial class AutoFate
                 if (now >= nextAcceptAttemptMs)
                 {
                     TryAcceptRaisePrompt();
-                    nextAcceptAttemptMs = now + 1000;
+                    nextAcceptAttemptMs = now + 400;
                 }
-                await NextFrame(30);
+                await NextFrame(15);
             }
 
             if (!accepted)
             {
                 Status = "KO — returning to Home Point";
-                Diag("No raise within window; returning to Home Point.");
+                Diag("No raise within 5s; returning to Home Point.");
                 TriggerReturnHome();
                 returningHome = true;
             }
@@ -96,6 +98,20 @@ public sealed partial class AutoFate
         {
             Diag($"Revived in {Svc.ClientState.TerritoryType}, expected {startZoneId}; outer loop will retarget.");
         }
+    }
+
+    private static bool HasRaiserInParty()
+    {
+        var selfName = Svc.Objects.LocalPlayer?.Name.TextValue ?? string.Empty;
+        foreach (var member in Svc.Party)
+        {
+            if (member.CurrentHP == 0) continue;
+            if (member.Name.TextValue.Equals(selfName, StringComparison.OrdinalIgnoreCase)) continue;
+            // CNJ(6), WHM(24), ACN(26), SMN(27), SCH(28), AST(33), RDM(35), BLU(36), SGE(40)
+            if (member.ClassJob.RowId is 6 or 24 or 26 or 27 or 28 or 33 or 35 or 36 or 40)
+                return true;
+        }
+        return false;
     }
 
     private unsafe void TriggerReturnHome()

@@ -106,9 +106,9 @@ public sealed partial class AutoFate(IReadOnlyList<ZoneInfo> zones, AutoFateSess
     private const uint ReviveCommandId   = (uint)clib.Enums.CommandFlag.Revive;        // 200
     private const int  ReviveParamReturn = (int)clib.Enums.AgentReviveOp.Return;        // 8 — return to home point
     private const int  ReviveParamAccept = (int)clib.Enums.AgentReviveOp.AcceptRevive;  // 5 — accept a raise
-    private const int  ReturnReissueMs   = 1_500;
-    private const int  RevivePollMs      = 250;
-    private const int  WeaknessSettleMs  = 1_000;
+    private const int  ReturnReissueMs   = 600;
+    private const int  RevivePollMs      = 150;
+    private const int  WeaknessSettleMs  = 400;
     private const int  GemstoneSettlePollMs = 100;
 
     private enum GrindState
