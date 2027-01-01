@@ -140,15 +140,31 @@ public sealed class AutoVoucherHandoff(string partnerName) : AutoCommon
             }
             else if (Vector3.Distance(Svc.Objects.LocalPlayer?.Position ?? Vector3.Zero, floorPos) > 3.0f)
             {
-                await RunWithStatusPinned("Walking to Mor Dhona meeting spot", async () =>
+                for (var attempt = 1; attempt <= 2 && !CancelToken.IsCancellationRequested; attempt++)
                 {
-                    var move = new MoveOp(o => o.Move(MorDhonaTerritoryId, floorPos,
-                        MovementConfig.GroundMove.WithTolerance(2.0f),
-                        allowTeleportIfFaster: false,
-                        stopCondition: () => FindPartnerObject() != null,
-                        allowAethernetWithinTerritory: false));
-                    await RunCancellable(move, MoveWatchdogMs, "handoff-meeting-walk", StuckDetector.IdleStallAbort(StuckDetector.IdleStallTimeoutMs));
-                });
+                    if (FindPartnerObject() != null) break;
+                    if (Vector3.Distance(Svc.Objects.LocalPlayer?.Position ?? Vector3.Zero, floorPos) <= 3.5f) break;
+
+                    MoveOp? move = null;
+                    await RunWithStatusPinned("Moving to Mor Dhona meeting spot", async () =>
+                    {
+                        var cfgMove = Vector3.Distance(Svc.Objects.LocalPlayer?.Position ?? Vector3.Zero, floorPos) > 14f
+                            ? MovementConfig.Everything.WithTolerance(2.5f)
+                            : MovementConfig.GroundMove.WithTolerance(2.0f);
+                        move = new MoveOp(o => o.Move(MorDhonaTerritoryId, floorPos,
+                            cfgMove,
+                            allowTeleportIfFaster: false,
+                            stopCondition: () => FindPartnerObject() != null,
+                            allowAethernetWithinTerritory: false));
+                        await RunCancellable(move, MoveWatchdogMs, $"handoff-meeting-walk#{attempt}", StuckDetector.IdleStallAbort(StuckDetector.IdleStallTimeoutMs));
+                    });
+                    if (move?.Fault is not null)
+                    {
+                        Warn($"AutoVoucherHandoff meeting move#{attempt} faulted: {move.Fault.Message}");
+                        await WaitForNavmeshReady(30_000);
+                        await DelayMs(1000);
+                    }
+                }
             }
 
             // 3. Signal heartbeat that we are in Mor Dhona and ready for trade

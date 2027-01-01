@@ -33,12 +33,33 @@ public sealed class ChangelogWindow : Window, IDisposable
     private static readonly ReleaseEntry[] Releases =
     [
         new(
+            Version: "1.9.1.5",
+            TitleEn: "Mount Exchange & MappingTheRealm Mor Dhona Fix!",
+            TitlePt: "Correção da Troca de Mount em Mor Dhona (MappingTheRealm)!",
+            DateEn: "Jan 1, 2027",
+            DatePt: "01 Jan, 2027",
+            IsNew: true,
+            Categories:
+            [
+                new("🛠", "Mount Exchange, Vouchers & Navmesh Fixes", "Correções de Troca de Mount, Vouchers & Navmesh", new Vector4(0.16f, 0.56f, 0.42f, 0.55f),
+                    [
+                        "FIXED MOR DHONA MOUNT EXCHANGE LOOP: NavmeshIPC now verifies the MappingTheRealm mesh matches the current TerritoryId AND that the legacy vnavmesh bridge is ready before issuing movement (prevents instant silent pathfind faults right after teleporting to Mor Dhona).",
+                        "ROBUST EDELINA & MEETING SPOT NAVIGATION: AutoMountExchange and AutoVoucherHandoff now detect move faults, retry up to 3 times cleanly, and allow flying in Mor Dhona when far from Edelina.",
+                        "RETAINER LIMSA FIX: Fixed Limsa Lominsa Lower Decks territory ID (129) when Private Inn mode is disabled.",
+                    ],
+                    [
+                        "CORRIGIDO LOOP DA TROCA DE MOUNT EM MOR DHONA: NavmeshIPC agora confirma que a malha do MappingTheRealm pertence à zona atual (TerritoryId) e que o bridge está pronto antes de andar — evitando falhas silenciosas logo após o TP para Mor Dhona.",
+                        "NAVEGAÇÃO ROBUSTA ATÉ A EDELINA: AutoMountExchange e AutoVoucherHandoff agora detectam falhas de movimento, fazem retry automático e usam voo em Mor Dhona quando longe da Edelina.",
+                        "CORREÇÃO DO RETAINER EM LIMSA: Corrigido o TerritoryId de Limsa Lower Decks (129) quando o modo Private Inn está desligado.",
+                    ]),
+            ]),
+        new(
             Version: "1.9.1.4",
             TitleEn: "FATE Together Leader Stability & Official Discord!",
             TitlePt: "Estabilidade do Líder no FATE Together & Discord Oficial!",
             DateEn: "Dec 30, 2026",
             DatePt: "30 Dez, 2026",
-            IsNew: true,
+            IsNew: false,
             Categories:
             [
                 new("🤝", "FATE Together — Leader Heartbeat & Auto-Reconnect", "FATE Together — Heartbeat do Líder & Reconexão Automática", new Vector4(0.16f, 0.56f, 0.42f, 0.55f),

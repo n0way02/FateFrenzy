@@ -79,30 +79,57 @@ public sealed class AutoMountExchange : AutoCommon
         await WaitForNavmeshReady(60_000);
         if (CancelToken.IsCancellationRequested) return;
 
-        // 2. Resolve Edelina location (snap fallback to walkable floor via navmesh with generous vertical range)
-        var npc = RepairOps.FindNearestObjectByBaseId(EdelinaEnpcBaseId)
-               ?? Svc.Objects.FirstOrDefault(o => o.Name.ToString().Equals("Edelina", StringComparison.OrdinalIgnoreCase));
-        var rawPos = npc?.Position ?? EdelinaFallbackWorldPos;
-        var targetPos = NavmeshIPC.Instance.NearestPointReachable(rawPos, 20f, 40f) ?? rawPos;
-
-        if (Svc.Condition[ConditionFlag.Mounted])
-            await RunCancellable(new MoveOp(o => o.DismountNow()), 15_000, "mount-dismount");
-
-        // 3. Walk on FOOT (GroundMove only, never fly into sky) to Edelina
-        await RunWithStatusPinned("Walking to Edelina", async () =>
+        // 2. Travel to Edelina with retries & explicit move.Fault handling (Mor Dhona supports flying!)
+        Dalamud.Game.ClientState.Objects.Types.IGameObject? npc = null;
+        for (var attempt = 1; attempt <= 3 && !CancelToken.IsCancellationRequested; attempt++)
         {
-            var move = new MoveOp(o => o.Move(MorDhonaTerritoryId, targetPos,
-                MovementConfig.GroundMove.WithTolerance(2.5f),
-                allowTeleportIfFaster: false,
-                stopCondition: null,
-                allowAethernetWithinTerritory: false));
-            await RunCancellable(move, MoveWatchdogMs, "mount-walk", StuckDetector.IdleStallAbort(StuckDetector.IdleStallTimeoutMs));
-        });
+            await WaitForNavmeshReady(60_000);
+            if (CancelToken.IsCancellationRequested) return;
 
-        // 4. Find Edelina now that we're in render range and approach closer if needed
+            npc = RepairOps.FindNearestObjectByBaseId(EdelinaEnpcBaseId)
+               ?? Svc.Objects.FirstOrDefault(o => o.Name.ToString().Equals("Edelina", StringComparison.OrdinalIgnoreCase));
+            var rawPos = npc?.Position ?? EdelinaFallbackWorldPos;
+            var targetPos = NavmeshIPC.Instance.NearestPointReachable(rawPos, 20f, 40f) ?? rawPos;
+            var dist = Vector3.Distance(Svc.Objects.LocalPlayer?.Position ?? Vector3.Zero, targetPos);
+
+            if (npc != null && dist <= 3.2f)
+                break;
+
+            var moveCfg = dist > 14f
+                ? MovementConfig.Everything.WithTolerance(2.5f)
+                : MovementConfig.GroundMove.WithTolerance(2.0f);
+
+            MoveOp? move = null;
+            await RunWithStatusPinned($"Moving to Edelina ({attempt}/3)", async () =>
+            {
+                move = new MoveOp(o => o.Move(MorDhonaTerritoryId, targetPos,
+                    moveCfg,
+                    allowTeleportIfFaster: false,
+                    stopCondition: null,
+                    allowAethernetWithinTerritory: false));
+                await RunCancellable(move, MoveWatchdogMs, $"mount-walk#{attempt}", StuckDetector.IdleStallAbort(StuckDetector.IdleStallTimeoutMs));
+            });
+
+            if (move?.Fault is not null)
+                Warn($"AutoMountExchange move#{attempt} faulted: {move.Fault.Message}");
+
+            npc = RepairOps.FindNearestObjectByBaseId(EdelinaEnpcBaseId)
+               ?? Svc.Objects.FirstOrDefault(o => o.Name.ToString().Equals("Edelina", StringComparison.OrdinalIgnoreCase));
+
+            if (npc != null && Vector3.Distance(Svc.Objects.LocalPlayer?.Position ?? Vector3.Zero, npc.Position) <= 4.0f)
+                break;
+
+            Diag($"AutoMountExchange attempt {attempt}/3 did not reach Edelina yet (npcFound={npc != null}, dist={(npc != null ? Vector3.Distance(Svc.Objects.LocalPlayer?.Position ?? Vector3.Zero, npc.Position) : -1f):F1}m); retrying...");
+            await DelayMs(1500);
+        }
+
+        // 3. Final check & dismount before interacting with Edelina
         npc ??= RepairOps.FindNearestObjectByBaseId(EdelinaEnpcBaseId)
              ?? Svc.Objects.FirstOrDefault(o => o.Name.ToString().Equals("Edelina", StringComparison.OrdinalIgnoreCase));
         ErrorIf(npc is null, "Could not find Edelina in Revenant's Toll.");
+
+        if (Svc.Condition[ConditionFlag.Mounted])
+            await RunCancellable(new MoveOp(o => o.DismountNow()), 15_000, "mount-dismount");
 
         if (Vector3.Distance(Svc.Objects.LocalPlayer?.Position ?? Vector3.Zero, npc!.Position) > 3.0f)
         {

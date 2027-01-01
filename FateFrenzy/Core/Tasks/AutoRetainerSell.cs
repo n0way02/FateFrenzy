@@ -32,8 +32,8 @@ public sealed class AutoRetainerSell(bool isUndercutOnly = false) : AutoCommon
     private const int AddonWaitMs = 15_000;
     private const int ActionDelayMs = 600;
 
-    // Limsa Lominsa Lower Decks (128) Hawkers' Alley Summoning Bell fallback when Private Inn is disabled
-    private const uint LimsaLowerDecksTerritoryId = 128;
+    // Limsa Lominsa Lower Decks (129) Hawkers' Alley Summoning Bell fallback when Private Inn is disabled
+    private const uint LimsaLowerDecksTerritoryId = 129;
     private static readonly Vector3 LimsaBellFallbackPos = new(-123.5f, 18.0f, 19.8f);
 
     public bool ListingSuccess { get; private set; }

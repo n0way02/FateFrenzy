@@ -104,8 +104,21 @@ internal sealed class NavmeshIPC
             {
                 var status = mtrGetMeshStatus.InvokeFunc();
                 // Wait until both MTR mesh AND the legacy vnavmesh IPC bridge (used by clib) are up,
-                // otherwise clib stalls and triggers repeated same-aetheryte teleports in a loop!
+                // otherwise clib stalls and triggers repeated same-aetheryte teleports or silent move faults!
                 if (!IsMoveBridgeReady) return false;
+
+                // Reject stale mesh status from the PREVIOUS zone right after a teleport (e.g. FATE zone -> Mor Dhona)!
+                var currentTerritory = Svc.ClientState.TerritoryType;
+                if (currentTerritory != 0 && status.TerritoryId != 0 && status.TerritoryId != currentTerritory)
+                    return false;
+
+                // Also verify the legacy bridge itself reports Nav.IsReady == true so clib's MoveTo won't fault!
+                if (navIsReady.HasFunction)
+                {
+                    try { if (!navIsReady.InvokeFunc()) return false; }
+                    catch { return false; }
+                }
+
                 if (status.GroundReady && status.FlightReady) return true;
                 if (status.GroundReady && !status.IsBuilding) return true;
                 if (status.IsBuilding) return false;
